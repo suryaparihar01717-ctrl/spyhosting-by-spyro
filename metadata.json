@@ -1,0 +1,6 @@
+{
+  "name": "BotHost Panel",
+  "description": "Self-hosted Python bot hosting panel repository (FastAPI, SQLModel, HTMX, WebSocket logs, Docker, Nginx) with an interactive console preview.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

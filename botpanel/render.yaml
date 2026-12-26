@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: spyhosting
+    runtime: docker
+    plan: free
+    region: oregon
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    autoDeploy: false
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: SECRET_KEY
+        generateValue: true
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: FILES_REPO
+        sync: false
+      - key: FILES_TOKEN
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+      - key: MAX_BOTS
+        value: "1"
+      - key: RAM_SOFT_MB
+        value: "380"
+      - key: RAM_HARD_MB
+        value: "450"

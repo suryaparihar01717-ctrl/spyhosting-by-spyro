@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{% block title %}{{ app_name }}{% endblock %}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <script src="https://unpkg.com/htmx.org@2.0.4"></script>
+  <link rel="stylesheet" href="/static/styles/tokens.css" />
+  <link rel="stylesheet" href="/static/styles/components.css" />
+  {% block head_extra %}{% endblock %}
+</head>
+<body>
+  <div class="ambient-layer" aria-hidden="true">
+    <video class="ambient-video" autoplay muted loop playsinline>
+      <source src="/static/videos/ambient.mp4" type="video/mp4" />
+    </video>
+    <div class="ambient-scrim"></div>
+  </div>
+  {% if user %}
+  <div class="shell">
+    <aside class="sidebar">
+      <a href="/" class="wordmark">{{ app_name }}</a>
+      <button type="button" class="btn btn-primary" onclick="openDeployModal()">Deploy bot</button>
+      <nav class="nav-list">
+        <a href="/" class="nav-link {% if active_nav == 'overview' %}active{% endif %}">Overview</a>
+        <a href="/#bots" class="nav-link {% if active_nav == 'bots' %}active{% endif %}">Bots</a>
+        {% if bots %}
+        <a href="/bots-ui/{{ bots[0].id }}?tab=files" class="nav-link">Files</a>
+        <a href="/bots-ui/{{ bots[0].id }}?tab=console" class="nav-link">Logs</a>
+        <a href="/bots-ui/{{ bots[0].id }}?tab=env" class="nav-link">Env</a>
+        <a href="/bots-ui/{{ bots[0].id }}?tab=settings" class="nav-link">Settings</a>
+        {% endif %}
+      </nav>
+      <div class="user-chip">
+        <span class="user-email">{{ user.email }}</span>
+        <button type="button" class="btn btn-sm" hx-post="/auth/logout" hx-on::after-request="window.location.href='/login'">Logout</button>
+      </div>
+    </aside>
+
+    <div class="main-wrap">
+      <header class="topbar">
+        <div class="mono" style="font-size:12px;color:var(--text-dim)">{{ breadcrumb }}</div>
+        <div style="display:flex;align-items:center;gap:10px">
+          {% if db_read_only %}
+          <span class="pill pill-warn" title="Postgres connection unavailable; mutations disabled">
+            <span class="dot dot-warn"></span>
+            DB Read-Only
+          </span>
+          {% endif %}
+          <span class="pill {% if running_count > 0 %}pill-ok{% endif %}">
+            <span class="dot {% if running_count > 0 %}dot-ok{% else %}dot-dim{% endif %}"></span>
+            {{ running_count }} running / {{ stopped_count }} stopped
+          </span>
+          <button type="button" class="btn btn-sm mono" onclick="openPalette()">Ctrl+K</button>
+        </div>
+      </header>
+      <main class="content">
+        {% block content %}{% endblock %}
+      </main>
+    </div>
+
+    <nav class="mobile-nav">
+      <a href="/" class="{% if active_nav == 'overview' %}active{% endif %}">Overview</a>
+      <a href="/#bots" class="{% if active_nav == 'bots' %}active{% endif %}">Bots</a>
+      {% if bots %}
+      <a href="/bots-ui/{{ bots[0].id }}?tab=console">Logs</a>
+      <a href="/bots-ui/{{ bots[0].id }}?tab=files">Files</a>
+      <a href="/bots-ui/{{ bots[0].id }}?tab=env">Env</a>
+      {% endif %}
+    </nav>
+  </div>
+
+  <!-- Deploy Bot Modal -->
+  <div id="deploy-modal" style="display:none;position:fixed;inset:0;z-index:70;background:rgba(0,0,0,0.72);align-items:center;justify-content:center;padding:16px">
+    <div class="card" style="width:100%;max-width:440px;background:var(--bg-elev)">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+        <strong style="font-size:15px">Deploy bot</strong>
+        <button type="button" class="btn btn-sm" onclick="closeDeployModal()">Close</button>
+      </div>
+      <form id="deploy-form" style="display:flex;flex-direction:column;gap:12px">
+        <div>
+          <label class="metric-label">Name</label>
+          <input name="name" class="input mono" required placeholder="discord-mod-bot" />
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px">
+          <div>
+            <label class="metric-label">Entrypoint</label>
+            <input name="entrypoint" class="input mono" value="main.py" />
+          </div>
+          <div>
+            <label class="metric-label">RAM (MB)</label>
+            <input name="ram_limit" type="number" class="input mono" value="256" min="32" max="16384" />
+          </div>
+          <div>
+            <label class="metric-label">CPU (%)</label>
+            <input name="cpu_limit" type="number" class="input mono" value="80" min="5" max="400" />
+          </div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px">
+          <button type="button" class="btn" onclick="closeDeployModal()">Cancel</button>
+          <button type="submit" class="btn btn-primary">Create workspace</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Command Palette (Ctrl+K) -->
+  <div id="cmd-palette" style="display:none;position:fixed;inset:0;z-index:75;background:rgba(0,0,0,0.68);align-items:flex-start;justify-content:center;padding-top:12vh;padding-left:16px;padding-right:16px" onclick="if(event.target===this)closePalette()">
+    <div class="card" style="width:100%;max-width:520px;background:var(--bg-elev);padding:12px">
+      <input id="palette-input" class="input mono" placeholder="Jump to bot, start, stop, restart..." autocomplete="off" />
+      <div id="palette-results" style="margin-top:8px;max-height:280px;overflow-y:auto;display:flex;flex-direction:column;gap:4px"></div>
+    </div>
+  </div>
+  {% else %}
+    {% block auth_content %}{% endblock %}
+  {% endif %}
+
+  <div id="toast-stack" class="toast-stack"></div>
+
+  <script>
+    function showToast(msg, tone = "info") {
+      const stack = document.getElementById("toast-stack");
+      const el = document.createElement("div");
+      el.className = "toast" + (tone === "ok" ? " toast-ok" : tone === "err" ? " toast-err" : "");
+      el.textContent = msg;
+      stack.appendChild(el);
+      setTimeout(() => el.remove(), 3800);
+    }
+    function openDeployModal() { const m = document.getElementById("deploy-modal"); if (m) m.style.display = "flex"; }
+    function closeDeployModal() { const m = document.getElementById("deploy-modal"); if (m) m.style.display = "none"; }
+    const deployForm = document.getElementById("deploy-form");
+    if (deployForm) {
+      deployForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(deployForm);
+        const res = await fetch("/bots", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: fd.get("name"),
+            entrypoint: fd.get("entrypoint"),
+            ram_limit: Number(fd.get("ram_limit")),
+            cpu_limit: Number(fd.get("cpu_limit")),
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) return showToast(data.detail || "Failed to deploy bot", "err");
+        window.location.href = "/bots-ui/" + data.id;
+      });
+    }
+
+    const paletteBots = {{ (bots or []) | tojson }};
+    function openPalette() {
+      const p = document.getElementById("cmd-palette");
+      const inp = document.getElementById("palette-input");
+      if (!p) return;
+      p.style.display = "flex";
+      inp.value = "";
+      renderPalette("");
+      inp.focus();
+    }
+    function closePalette() {
+      const p = document.getElementById("cmd-palette");
+      if (p) p.style.display = "none";
+    }
+    function renderPalette(q) {
+      const box = document.getElementById("palette-results");
+      if (!box) return;
+      const items = [
+        { label: "Go to Overview", act: () => location.href = "/" },
+        { label: "Deploy new bot", act: () => { closePalette(); openDeployModal(); } },
+      ];
+      for (const b of paletteBots) {
+        items.push({ label: `Open ${b.name}`, act: () => location.href = `/bots-ui/${b.id}` });
+        items.push({ label: `Start ${b.name}`, act: () => quickAct(b.id, "start") });
+        items.push({ label: `Stop ${b.name}`, act: () => quickAct(b.id, "stop") });
+        items.push({ label: `Restart ${b.name}`, act: () => quickAct(b.id, "restart") });
+      }
+      box.innerHTML = "";
+      const needle = q.trim().toLowerCase();
+      items.filter(i => i.label.toLowerCase().includes(needle)).slice(0, 10).forEach(i => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn";
+        btn.style.justifyContent = "flex-start";
+        btn.textContent = i.label;
+        btn.onclick = i.act;
+        box.appendChild(btn);
+      });
+    }
+    async function quickAct(id, action) {
+      closePalette();
+      const res = await fetch(`/bots/${id}/${action}`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      showToast(res.ok ? `Executed ${action}` : (data.detail || `Failed: ${action}`), res.ok ? "ok" : "err");
+      setTimeout(() => location.reload(), 600);
+    }
+    const pInput = document.getElementById("palette-input");
+    if (pInput) pInput.addEventListener("input", (e) => renderPalette(e.target.value));
+    document.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        openPalette();
+      } else if (e.key === "Escape") {
+        closePalette();
+        closeDeployModal();
+      }
+    });
+  </script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

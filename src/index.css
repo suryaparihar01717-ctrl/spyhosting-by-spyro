@@ -1,0 +1,131 @@
+@import "tailwindcss";
+
+:root {
+  --bg-base: #EEF3FA;
+  --ink-primary: #0F172A;
+  --ink-secondary: #1E293B;
+  --ink-muted: #475569;
+  --accent-sky: #0284C7;
+  --accent-cyan: #38BDF8;
+  --accent-ice: #BAE6FD;
+  --accent-indigo: #4F46E5;
+  --font-display: "Outfit", system-ui, sans-serif;
+  --font-ui: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html, body {
+    background: linear-gradient(160deg, #F8FBFF 0%, #EEF3FA 52%, #E3ECF7 100%);
+    background-attachment: fixed;
+    color: var(--ink-primary);
+    font-family: var(--font-ui);
+    color-scheme: light;
+    min-height: 100%;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(100, 116, 139, 0.35) transparent;
+  }
+}
+
+/* Luminous frosted crystal-glass surface system */
+.crystal-glass {
+  background: rgba(255, 255, 255, 0.58);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  border: 1px solid rgba(255, 255, 255, 0.82);
+  box-shadow: 0 14px 36px -16px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.crystal-glass-strong {
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  border: 1px solid rgba(255, 255, 255, 0.94);
+  box-shadow: 0 20px 48px -16px rgba(15, 23, 42, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+.crystal-glass-subtle {
+  background: rgba(255, 255, 255, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.82);
+}
+
+.crystal-input {
+  background: rgba(255, 255, 255, 0.84);
+  border: 1px solid rgba(148, 163, 184, 0.38);
+  color: #0F172A;
+  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+}
+
+.crystal-input::placeholder {
+  color: #94A3B8;
+}
+
+.crystal-input:focus, .crystal-input:focus-visible {
+  outline: none;
+  border-color: rgba(2, 132, 199, 0.55);
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.14);
+  background: rgba(255, 255, 255, 0.98);
+}
+
+.crystal-input option {
+  background: #FFFFFF;
+  color: #0F172A;
+}
+
+.accent-gradient {
+  background: linear-gradient(135deg, #0EA5E9 0%, #0284C7 48%, #4F46E5 100%);
+}
+
+.accent-gradient-text {
+  background: linear-gradient(90deg, #0284C7 0%, #2563EB 52%, #4F46E5 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Smooth panel micro-interactions */
+@keyframes glassCrackFlash {
+  0% { opacity: 0; transform: scale(0.92); }
+  25% { opacity: 0.7; transform: scale(1.01); }
+  100% { opacity: 0; transform: scale(1.1); }
+}
+
+@keyframes glassImpactRecoil {
+  0% { transform: scale(1); }
+  40% { transform: scale(0.975); }
+  100% { transform: scale(1); }
+}
+
+.animate-glass-crack { animation: glassCrackFlash 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+.animate-glass-recoil { animation: glassImpactRecoil 170ms cubic-bezier(0.16, 1, 0.3, 1); }
+
+.skeleton {
+  background: linear-gradient(90deg, rgba(255,255,255,0.45) 25%, rgba(255,255,255,0.85) 50%, rgba(255,255,255,0.45) 75%);
+  background-size: 200% 100%;
+  animation: crystalShimmer 1.3s infinite linear;
+}
+
+@keyframes crystalShimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-glass-crack,
+  .animate-glass-recoil,
+  .skeleton {
+    animation: none !important;
+  }
+}

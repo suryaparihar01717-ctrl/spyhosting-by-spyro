@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% block title %}Sign In — {{ app_name }}{% endblock %}
+{% block head_extra %}
+{% if turnstile_site_key %}
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+{% endif %}
+{% endblock %}
+{% block auth_content %}
+<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:var(--bg)">
+  <div class="card" style="width:100%;max-width:380px;background:var(--surface);backdrop-filter:blur(16px);padding:28px">
+    <h1 style="margin:0;font-size:20px;font-weight:600;letter-spacing:-0.01em">{{ app_name }}</h1>
+    <p class="dim" style="margin:6px 0 0;font-size:13px">Administrator access required.</p>
+
+    {% if error %}
+    <div class="pill pill-err" style="width:100%;margin-top:16px;padding:8px 12px;border-radius:var(--radius-sm)">
+      {{ error }}
+    </div>
+    {% endif %}
+
+    <form method="post" action="/auth/login-form" style="margin-top:20px;display:flex;flex-direction:column;gap:14px">
+      <div style="position:absolute;left:-10000px;top:auto;width:1px;height:1px;overflow:hidden" aria-hidden="true">
+        <label for="website">Website</label>
+        <input id="website" name="website" type="text" tabindex="-1" autocomplete="off" value="" />
+      </div>
+
+      <div>
+        <label for="email" class="metric-label">Email</label>
+        <input id="email" name="email" type="email" required autocomplete="username" placeholder="admin@example.com" class="input" />
+      </div>
+      <div>
+        <label for="password" class="metric-label">Password</label>
+        <input id="password" name="password" type="password" required autocomplete="current-password" placeholder="••••••••" class="input" />
+      </div>
+
+      {% if two_factor_enabled %}
+      <div>
+        <label for="otp_code" class="metric-label">Security PIN / 2FA Code</label>
+        <input id="otp_code" name="otp_code" type="text" inputmode="numeric" autocomplete="one-time-code" required placeholder="6-digit code or PIN" class="input mono" />
+      </div>
+      {% endif %}
+
+      {% if turnstile_site_key %}
+      <div style="display:flex;justify-content:center;padding-top:4px">
+        <div class="cf-turnstile" data-sitekey="{{ turnstile_site_key }}"></div>
+      </div>
+      {% else %}
+      <div>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
+          <label for="challenge_answer" class="metric-label" id="challenge-prompt">{{ challenge_prompt }}</label>
+          <button type="button" class="btn btn-sm" id="btn-refresh-challenge" style="padding:2px 8px;font-size:11px">Refresh</button>
+        </div>
+        <input type="hidden" name="challenge_token" id="challenge_token" value="{{ challenge_token }}" />
+        <input id="challenge_answer" name="challenge_answer" type="text" inputmode="numeric" required autocomplete="off" placeholder="Enter answer" class="input mono" />
+      </div>
+      {% endif %}
+
+      <button type="submit" class="btn btn-primary" style="width:100%;padding:10px 14px;margin-top:4px">
+        Sign In
+      </button>
+    </form>
+
+    <p class="dim" style="margin:16px 0 0;font-size:11px;text-align:center">
+      Protected session • Rate-limited • Attempts are logged
+    </p>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+{% if not turnstile_site_key %}
+<script>
+  const refreshBtn = document.getElementById("btn-refresh-challenge");
+  if (refreshBtn) {
+    refreshBtn.addEventListener("click", async () => {
+      const res = await fetch("/auth/challenge");
+      if (!res.ok) return;
+      const d = await res.json();
+      if (d.token && d.prompt) {
+        document.getElementById("challenge_token").value = d.token;
+        document.getElementById("challenge-prompt").textContent = d.prompt;
+        document.getElementById("challenge_answer").value = "";
+      }
+    });
+  }
+</script>
+{% endif %}
+{% endblock %}

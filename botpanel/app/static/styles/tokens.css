@@ -1,0 +1,25 @@
+/* SpyHosting Design Tokens */
+:root {
+  --bg: #08090C;
+  --bg-elev: #0E1014;
+  --bg-console: #050608;
+  --surface: rgba(255, 255, 255, 0.03);
+  --surface-hi: rgba(255, 255, 255, 0.06);
+  --border: #1E2128;
+  --border-hi: #2C3038;
+  --text: #E8EAEF;
+  --text-dim: #8B919E;
+  --accent-a: #7C5CFF;
+  --accent-b: #22D3EE;
+  --accent-grad: linear-gradient(135deg, #7C5CFF, #22D3EE);
+  --ok: #34D399;
+  --warn: #FBBF24;
+  --err: #F87171;
+  --radius: 14px;
+  --radius-sm: 8px;
+  --font-ui: "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --ease: 150ms cubic-bezier(.4, 0, .2, 1);
+  --sidebar-w: 240px;
+  --shadow-card: 0 8px 24px rgba(0, 0, 0, 0.28);
+}

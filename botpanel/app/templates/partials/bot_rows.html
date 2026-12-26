@@ -1,0 +1,38 @@
+{% for bot in bots %}
+<a href="/bots-ui/{{ bot.id }}" class="card card-hover bot-card">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+    <div style="display:flex;align-items:center;gap:8px;min-width:0">
+      <span class="dot {% if bot.status == 'running' %}dot-ok{% elif bot.crash_loop %}dot-err{% elif bot.status == 'crashed' %}dot-warn{% else %}dot-dim{% endif %}"></span>
+      <span class="mono" style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ bot.name }}</span>
+    </div>
+    {% if bot.crash_loop %}
+    <span class="pill pill-err">crash loop</span>
+    {% elif bot.status == 'running' %}
+    <span class="pill pill-ok">running</span>
+    {% elif bot.status == 'crashed' %}
+    <span class="pill pill-warn">crashed</span>
+    {% else %}
+    <span class="pill">stopped</span>
+    {% endif %}
+  </div>
+  <div class="bot-metrics">
+    <div><span class="metric-label">CPU</span>{{ "%.1f"|format(bot.cpu_percent) }}%</div>
+    <div><span class="metric-label">RAM</span>{{ "%.0f"|format(bot.ram_mb) }}MB</div>
+    <div><span class="metric-label">UPTIME</span>{{ bot.uptime }}</div>
+    <div><span class="metric-label">RESTARTS</span>{{ bot.restart_count }}</div>
+  </div>
+</a>
+{% else %}
+<div class="card empty-ascii" style="grid-column:1 / -1">
+<pre>
+   +--------------+
+   |  [no bots]   |
+   |  _._         |
+   +--------------+
+</pre>
+  <div>No bots deployed yet.</div>
+  <div style="margin-top:12px">
+    <button type="button" class="btn btn-primary" onclick="openDeployModal()">Deploy your first bot</button>
+  </div>
+</div>
+{% endfor %}

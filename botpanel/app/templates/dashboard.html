@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Overview — {{ app_name }}{% endblock %}
+{% block content %}
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:16px">
+  <div class="card"><span class="metric-label">TOTAL BOTS</span><div class="mono" style="font-size:24px;font-weight:600">{{ bots|length }}</div></div>
+  <div class="card"><span class="metric-label">RUNNING</span><div class="mono" style="font-size:24px;font-weight:600;color:var(--ok)">{{ running_count }}</div></div>
+  <div class="card"><span class="metric-label">CRASHED</span><div class="mono" style="font-size:24px;font-weight:600;color:var(--err)">{{ crashed_count }}</div></div>
+  <div class="card"><span class="metric-label">ACTIVE RATE</span><div class="mono" style="font-size:24px;font-weight:600">{{ uptime_pct }}%</div></div>
+</div>
+
+<div id="bots" style="margin-top:24px;display:flex;align-items:center;justify-content:space-between">
+  <h2 style="margin:0;font-size:15px;font-weight:600">Bot workspaces</h2>
+  <button type="button" class="btn btn-sm" onclick="openDeployModal()">Deploy bot</button>
+</div>
+
+<div id="bot-grid" hx-get="/partials/bot-rows" hx-trigger="every 4s" hx-swap="innerHTML" style="margin-top:12px;display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px">
+  {% include "partials/bot_rows.html" %}
+</div>
+
+<div class="card" style="margin-top:24px">
+  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+    <h2 style="margin:0;font-size:14px;font-weight:600">Recent activity</h2>
+    <span class="dim mono" style="font-size:11px">last 12 events</span>
+  </div>
+  {% if activity %}
+  <div style="display:flex;flex-direction:column;gap:8px;font-size:12px">
+    {% for ev in activity %}
+    <div style="display:flex;gap:12px;padding:6px 0;border-bottom:1px solid var(--border);align-items:baseline">
+      <span class="mono dim" style="flex-shrink:0">{{ ev.time }}</span>
+      <span class="mono" style="color:var(--accent-b);flex-shrink:0">{{ ev.bot_name }}</span>
+      <span class="mono" style="color:{% if ev.level == 'ERROR' %}var(--err){% elif ev.level == 'WARN' %}var(--warn){% else %}var(--text){% endif %}">{{ ev.message }}</span>
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="dim" style="margin:0;font-size:12px">No activity recorded yet.</p>
+  {% endif %}
+</div>
+{% endblock %}
