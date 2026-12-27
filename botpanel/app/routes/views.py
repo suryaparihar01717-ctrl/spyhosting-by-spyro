@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from app.auth import get_optional_user
+from app.auth import get_maintenance_state, get_optional_user
 from app.config import get_settings
 from app.db import db
 from app.manager import manager
@@ -47,6 +47,8 @@ def _bot_vm(bot: Bot) -> dict:
         "restart_count": bot.restart_count,
         "last_exit_code": bot.last_exit_code,
         "crash_loop": bot.crash_loop,
+        "vcode_id": bot.vcode_id,
+        "owner_name": bot.owner_name,
         "disk_mb": round(disk_bytes / (1024 * 1024), 2),
         "uptime": _format_uptime(stats["uptime_seconds"]),
         "cpu_percent": stats["cpu_percent"],
@@ -60,10 +62,15 @@ async def _fetch_user_bots(user: User) -> list[Bot]:
         return []
     try:
         async with db.pool.acquire() as conn:
-            rows = await conn.fetch(
-                "SELECT * FROM bots WHERE user_id = $1 ORDER BY created_at DESC;",
-                user.id,
-            )
+            if user.role == "admin":
+                rows = await conn.fetch(
+                    "SELECT b.*, v.vname AS owner_name FROM bots b LEFT JOIN v_codes v ON v.id = b.vcode_id ORDER BY b.created_at DESC;"
+                )
+            else:
+                rows = await conn.fetch(
+                    "SELECT b.*, v.vname AS owner_name FROM bots b LEFT JOIN v_codes v ON v.id = b.vcode_id WHERE b.vcode_id = $1 ORDER BY b.created_at DESC;",
+                    user.vcode_id,
+                )
         return [Bot.from_record(r) for r in rows]
     except Exception as exc:
         db.mark_degraded(exc)
@@ -79,12 +86,13 @@ async def _common_ctx(request: Request, user: User, nav: str, crumb: str) -> dic
     return {
         "request": request,
         "user": user,
+        "is_admin": user.role == "admin",
         "bots": items,
         "running_count": running,
         "stopped_count": len(items) - running,
         "crashed_count": crashed,
         "uptime_pct": uptime_pct,
-        "max_bots": settings.max_bots,
+        "max_bots": user.max_bots if (user.role == "vuser" and user.max_bots) else settings.max_bots,
         "active_nav": nav,
         "breadcrumb": crumb,
         "app_name": settings.app_name,
@@ -96,20 +104,25 @@ async def _common_ctx(request: Request, user: User, nav: str, crumb: str) -> dic
 async def login_page(
     request: Request,
     error: str | None = None,
+    mode: str = "admin",
     user: User | None = Depends(get_optional_user),
 ):
     if user:
         return RedirectResponse(url="/", status_code=status.HTTP_303_SEE_OTHER)
     challenge = None if settings.turnstile_enabled else create_math_challenge()
+    maint, maint_msg = await get_maintenance_state()
     safe_error = (error or "").strip()[:140] or None
     return templates.TemplateResponse(
         "login.html",
         {
             "request": request,
             "error": safe_error,
+            "mode": "vcode" if mode == "vcode" else "admin",
             "app_name": settings.app_name,
             "db_read_only": db.read_only,
-            "turnstile_site_key": settings.turnstile_site_key.strip() if settings.turnstile_enabled else "",
+            "maintenance_mode": maint,
+            "maintenance_message": maint_msg,
+            "turnstile_site_key": settings.turnstile_site_key_clean if settings.turnstile_enabled else "",
             "challenge_token": challenge["token"] if challenge else "",
             "challenge_prompt": challenge["prompt"] if challenge else "",
             "two_factor_enabled": settings.two_factor_enabled,
@@ -126,17 +139,28 @@ async def dashboard(request: Request, user: User | None = Depends(get_optional_u
     if db.is_ready and db.pool:
         try:
             async with db.pool.acquire() as conn:
-                rows = await conn.fetch(
-                    """
-                    SELECT b.name AS bot_name, l.level, l.message, l.created_at
-                    FROM logs l
-                    JOIN bots b ON b.id = l.bot_id
-                    WHERE b.user_id = $1
-                    ORDER BY l.created_at DESC
-                    LIMIT 12;
-                    """,
-                    user.id,
-                )
+                if user.role == "admin":
+                    rows = await conn.fetch(
+                        """
+                        SELECT b.name AS bot_name, l.level, l.message, l.created_at
+                        FROM logs l
+                        JOIN bots b ON b.id = l.bot_id
+                        ORDER BY l.created_at DESC
+                        LIMIT 12;
+                        """
+                    )
+                else:
+                    rows = await conn.fetch(
+                        """
+                        SELECT b.name AS bot_name, l.level, l.message, l.created_at
+                        FROM logs l
+                        JOIN bots b ON b.id = l.bot_id
+                        WHERE b.vcode_id = $1
+                        ORDER BY l.created_at DESC
+                        LIMIT 12;
+                        """,
+                        user.vcode_id,
+                    )
             activity = [
                 {
                     "bot_name": str(r["bot_name"]),
@@ -154,6 +178,16 @@ async def dashboard(request: Request, user: User | None = Depends(get_optional_u
     return templates.TemplateResponse("dashboard.html", ctx)
 
 
+@router.get("/admin", response_class=HTMLResponse)
+async def admin_page(request: Request, user: User | None = Depends(get_optional_user)):
+    if not user:
+        return RedirectResponse(url="/login", status_code=status.HTTP_303_SEE_OTHER)
+    if user.role != "admin":
+        return RedirectResponse(url="/", status_code=status.HTTP_303_SEE_OTHER)
+    ctx = await _common_ctx(request, user, "admin", "Admin & Access")
+    return templates.TemplateResponse("admin.html", ctx)
+
+
 @router.get("/partials/bot-rows", response_class=HTMLResponse)
 async def bot_rows_partial(request: Request, user: User | None = Depends(get_optional_user)):
     if not user:
@@ -161,7 +195,7 @@ async def bot_rows_partial(request: Request, user: User | None = Depends(get_opt
     bots = await _fetch_user_bots(user)
     return templates.TemplateResponse(
         "partials/bot_rows.html",
-        {"request": request, "bots": [_bot_vm(b) for b in bots]},
+        {"request": request, "bots": [_bot_vm(b) for b in bots], "is_admin": user.role == "admin"},
     )
 
 
@@ -179,8 +213,18 @@ async def bot_detail(
 
     try:
         async with db.pool.acquire() as conn:
-            bot_row = await conn.fetchrow("SELECT * FROM bots WHERE id = $1;", bot_id)
-            if not bot_row or int(bot_row["user_id"]) != user.id:
+            if user.role == "admin":
+                bot_row = await conn.fetchrow(
+                    "SELECT b.*, v.vname AS owner_name FROM bots b LEFT JOIN v_codes v ON v.id = b.vcode_id WHERE b.id = $1;",
+                    bot_id,
+                )
+            else:
+                bot_row = await conn.fetchrow(
+                    "SELECT b.*, v.vname AS owner_name FROM bots b LEFT JOIN v_codes v ON v.id = b.vcode_id WHERE b.id = $1 AND b.vcode_id = $2;",
+                    bot_id,
+                    user.vcode_id,
+                )
+            if not bot_row:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Bot not found.")
             env_rows = await conn.fetch(
                 "SELECT key, value FROM bot_env WHERE bot_id = $1 ORDER BY key;",

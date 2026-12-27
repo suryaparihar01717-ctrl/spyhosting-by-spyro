@@ -1,25 +1,32 @@
-/* SpyHosting Design Tokens */
+/* SpyHosting Luminous Light Crystal-Glass Design Tokens */
 :root {
-  --bg: #08090C;
-  --bg-elev: #0E1014;
-  --bg-console: #050608;
-  --surface: rgba(255, 255, 255, 0.03);
-  --surface-hi: rgba(255, 255, 255, 0.06);
-  --border: #1E2128;
-  --border-hi: #2C3038;
-  --text: #E8EAEF;
-  --text-dim: #8B919E;
-  --accent-a: #7C5CFF;
-  --accent-b: #22D3EE;
-  --accent-grad: linear-gradient(135deg, #7C5CFF, #22D3EE);
-  --ok: #34D399;
-  --warn: #FBBF24;
-  --err: #F87171;
-  --radius: 14px;
-  --radius-sm: 8px;
-  --font-ui: "Inter", system-ui, sans-serif;
+  --bg: #EEF3FA;
+  --bg-grad: linear-gradient(160deg, #F8FBFF 0%, #EEF3FA 52%, #E3ECF7 100%);
+  --bg-elev: rgba(255, 255, 255, 0.92);
+  --bg-console: #0F172A;
+  --surface: rgba(255, 255, 255, 0.64);
+  --surface-strong: rgba(255, 255, 255, 0.88);
+  --surface-hi: rgba(255, 255, 255, 0.82);
+  --border: rgba(148, 163, 184, 0.28);
+  --border-hi: rgba(2, 132, 199, 0.42);
+  --text: #0F172A;
+  --text-secondary: #1E293B;
+  --text-dim: #475569;
+  --text-muted: #64748B;
+  --accent-a: #0EA5E9;
+  --accent-b: #0284C7;
+  --accent-indigo: #4F46E5;
+  --accent-grad: linear-gradient(135deg, #0EA5E9 0%, #0284C7 48%, #4F46E5 100%);
+  --ok: #047857;
+  --warn: #B45309;
+  --err: #BE123C;
+  --radius: 24px;
+  --radius-md: 16px;
+  --radius-sm: 12px;
+  --font-display: "Outfit", system-ui, sans-serif;
+  --font-ui: "Plus Jakarta Sans", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
   --ease: 150ms cubic-bezier(.4, 0, .2, 1);
-  --sidebar-w: 240px;
-  --shadow-card: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --shadow-card: 0 14px 36px -16px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --shadow-strong: 0 20px 48px -16px rgba(15, 23, 42, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.95);
 }

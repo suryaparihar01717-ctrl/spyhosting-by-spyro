@@ -2,12 +2,26 @@
 {% block title %}{{ bot.name }} — {{ app_name }}{% endblock %}
 {% block head_extra %}
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css" />
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/material-darker.min.css" />
 <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/python/python.min.js"></script>
-<style>.CodeMirror { height: 360px; background: var(--bg-console); border: 1px solid var(--border); border-radius: var(--radius-sm); font-family: var(--font-mono); font-size: 12.5px; }</style>
+<style>
+  .CodeMirror {
+    height: 360px;
+    background: #FFFFFF;
+    color: #0F172A;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    border-radius: var(--radius-sm);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+  }
+  .CodeMirror-gutters {
+    background: #F8FAFC;
+    border-right: 1px solid rgba(226, 232, 240, 0.9);
+  }
+</style>
 {% endblock %}
 {% block content %}
+{% set has_req = (files | selectattr('path', 'equalto', 'requirements.txt') | list | length) > 0 %}
 <div style="display:grid;grid-template-columns:1fr;gap:20px" class="detail-grid">
   <div style="display:grid;grid-template-columns:minmax(280px,360px) 1fr;gap:20px;align-items:start" id="detail-layout">
     <!-- Left Column: Controls & Metrics -->
@@ -16,7 +30,7 @@
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
           <div style="display:flex;align-items:center;gap:8px;min-width:0">
             <span id="dot-state" class="dot {% if bot.status == 'running' %}dot-ok{% elif bot.crash_loop %}dot-err{% else %}dot-dim{% endif %}"></span>
-            <h1 class="mono" style="margin:0;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ bot.name }}</h1>
+            <h1 class="mono" style="margin:0;font-size:15px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ bot.name }}</h1>
           </div>
           <span id="pill-state" class="pill {% if bot.crash_loop %}pill-err{% elif bot.status == 'running' %}pill-ok{% endif %}">
             {% if bot.crash_loop %}crash loop{% else %}{{ bot.status }}{% endif %}
@@ -24,10 +38,10 @@
         </div>
 
         <div class="bot-metrics" style="margin-top:14px">
-          <div><span class="metric-label">CPU</span><span id="stat-cpu">{{ "%.1f"|format(bot.cpu_percent) }}%</span></div>
-          <div><span class="metric-label">RAM</span><span id="stat-ram">{{ "%.0f"|format(bot.ram_mb) }}MB</span></div>
-          <div><span class="metric-label">UPTIME</span><span id="stat-uptime">{{ bot.uptime }}</span></div>
-          <div><span class="metric-label">RESTARTS</span><span id="stat-restarts">{{ bot.restart_count }}</span></div>
+          <div><span class="metric-label">CPU</span><strong id="stat-cpu">{{ "%.1f"|format(bot.cpu_percent) }}%</strong></div>
+          <div><span class="metric-label">RAM</span><strong id="stat-ram">{{ "%.0f"|format(bot.ram_mb) }}MB</strong></div>
+          <div><span class="metric-label">UPTIME</span><strong id="stat-uptime">{{ bot.uptime }}</strong></div>
+          <div><span class="metric-label">RESTARTS</span><strong id="stat-restarts">{{ bot.restart_count }}</strong></div>
         </div>
 
         <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-top:14px">
@@ -46,7 +60,7 @@
       </div>
 
       <div class="card tab-side" id="side-schedules">
-        <div style="font-size:12px;font-weight:600;margin-bottom:8px">Schedules (UTC cron)</div>
+        <div style="font-size:12px;font-weight:700;margin-bottom:8px">Schedules (UTC cron)</div>
         <form id="schedule-form" style="display:flex;gap:6px;margin-bottom:10px">
           <select name="action" class="select" style="width:92px;padding:6px">
             <option value="start">start</option>
@@ -58,7 +72,7 @@
         </form>
         <div style="display:flex;flex-direction:column;gap:6px;font-size:11px">
           {% for s in schedules %}
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 0;border-bottom:1px solid var(--border)">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:6px 0;border-bottom:1px solid rgba(226,232,240,0.65)">
             <span class="mono">{{ s.action }} · {{ s.cron }}</span>
             <div style="display:flex;gap:6px">
               <button type="button" class="btn btn-sm" data-toggle-sched="{{ s.id }}" data-enabled="{{ 'false' if s.enabled else 'true' }}">{{ 'On' if s.enabled else 'Off' }}</button>
@@ -72,7 +86,7 @@
       </div>
     </div>
 
-    <!-- Right Column: Active Workspace (Console / Files / Env / Settings) -->
+    <!-- Right Column: Active Workspace -->
     <div style="min-width:0">
       <div id="tab-console" class="tab-panel" style="{% if active_tab != 'console' %}display:none{% endif %}">
         <div id="console-shell" class="console-shell">
@@ -99,8 +113,11 @@
 
       <div id="tab-files" class="tab-panel card" style="{% if active_tab != 'files' %}display:none{% endif %}">
         <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px">
-          <span class="mono dim" style="font-size:12px">{{ "%.2f"|format(bot.disk_mb) }} MB / 128 MB</span>
-          <div style="display:flex;gap:8px;align-items:center">
+          <span class="mono dim" style="font-size:12px">{{ "%.2f"|format(bot.disk_mb) }} MB / {{ user.max_disk_mb or 128 if not is_admin else 128 }} MB</span>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+            {% if has_req %}
+            <a class="btn btn-sm" href="/bots/{{ bot.id }}/files/download?path=requirements.txt">Download requirements.txt</a>
+            {% endif %}
             <button type="button" class="btn btn-sm" onclick="installDeps()">Install requirements</button>
             <form id="upload-form" style="display:flex;gap:6px;align-items:center">
               <input type="file" name="file" required style="font-size:11px;max-width:170px" />
@@ -108,12 +125,12 @@
             </form>
           </div>
         </div>
-        <div style="display:grid;grid-template-columns:200px 1fr;gap:12px">
+        <div style="display:grid;grid-template-columns:210px 1fr;gap:12px">
           <div style="display:flex;flex-direction:column;gap:4px;max-height:380px;overflow-y:auto">
             {% for f in files %}
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:4px 6px;border-radius:var(--radius-sm);background:var(--surface)">
-              <button type="button" class="mono" data-open-file="{{ f.path }}" style="background:none;border:0;color:var(--accent-b);font-size:11px;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ f.path }}</button>
-              <div style="display:flex;gap:4px;flex-shrink:0">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:6px 8px;border-radius:10px;background:rgba(255,255,255,0.75);border:1px solid rgba(226,232,240,0.8)">
+              <button type="button" class="mono" data-open-file="{{ f.path }}" style="background:none;border:0;color:var(--accent-b);font-size:11px;font-weight:600;cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left">{{ f.path }}</button>
+              <div style="display:flex;gap:6px;flex-shrink:0">
                 <a class="mono dim" href="/bots/{{ bot.id }}/files/download?path={{ f.path|urlencode }}" style="font-size:10px;text-decoration:none">dl</a>
                 <button type="button" class="mono" data-delete-file="{{ f.path }}" style="background:none;border:0;color:var(--err);font-size:10px;cursor:pointer">rm</button>
               </div>
@@ -138,8 +155,8 @@
         </form>
         <div style="display:flex;flex-direction:column;gap:6px">
           {% for e in envs %}
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border);font-size:12px">
-            <span class="mono">{{ e.key }}</span>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid rgba(226,232,240,0.65);font-size:12px">
+            <span class="mono" style="font-weight:600">{{ e.key }}</span>
             <span class="mono dim" id="env-val-{{ loop.index }}">{{ e.masked_value }}</span>
             <div style="display:flex;gap:6px">
               <button type="button" class="btn btn-sm" data-reveal-env="{{ e.key }}" data-target="env-val-{{ loop.index }}">Reveal</button>
@@ -157,15 +174,18 @@
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
             <div><label class="metric-label">Entrypoint</label><input name="entrypoint" class="input mono" value="{{ bot.entrypoint }}" /></div>
             <div><label class="metric-label">Max Restarts</label><input name="max_restarts" type="number" class="input mono" value="{{ bot.max_restarts }}" /></div>
-            <div><label class="metric-label">CPU Limit (%)</label><input name="cpu_limit" type="number" class="input mono" value="{{ bot.cpu_limit }}" /></div>
-            <div><label class="metric-label">RAM Limit (MB)</label><input name="ram_limit" type="number" class="input mono" value="{{ bot.ram_limit }}" /></div>
+            <div><label class="metric-label">CPU Limit (%)</label><input name="cpu_limit" type="number" class="input mono" value="{{ bot.cpu_limit }}" max="{{ (user.max_cpu_percent or 400)|int if not is_admin else 400 }}" /></div>
+            <div><label class="metric-label">RAM Limit (MB)</label><input name="ram_limit" type="number" class="input mono" value="{{ bot.ram_limit }}" max="{{ user.max_ram_mb or 16384 if not is_admin else 16384 }}" /></div>
           </div>
           <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-dim)">
             <input type="checkbox" name="auto_restart" {% if bot.auto_restart %}checked{% endif %} />
             Auto-restart with exponential backoff (crash loop pause after 5 failures in 10 min)
           </label>
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px">
-            <button type="button" class="btn btn-danger" onclick="deleteBot()">Delete Bot</button>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;gap:10px;flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:8px">
+              <button type="button" id="btn-delete-arm" class="btn btn-danger" onclick="armDeleteBot()">Delete Bot</button>
+              <button type="button" id="btn-delete-confirm" class="btn btn-danger" style="display:none;font-weight:700" onclick="deleteBot()">Confirm Permanent Delete</button>
+            </div>
             <button type="submit" class="btn btn-primary">Save Settings</button>
           </div>
         </form>
@@ -180,7 +200,7 @@
 <script>
 const botId = "{{ bot.id }}";
 const cm = CodeMirror.fromTextArea(document.getElementById("editor-content"), {
-  mode: "python", theme: "material-darker", lineNumbers: true, indentUnit: 4
+  mode: "python", lineNumbers: true, indentUnit: 4
 });
 cm.addKeyMap({ "Ctrl-S": () => saveFile(), "Cmd-S": () => saveFile() });
 
@@ -191,8 +211,7 @@ function switchTab(name) {
 }
 document.querySelectorAll(".tab-btn").forEach(b => b.addEventListener("click", () => switchTab(b.dataset.tab)));
 
-// Safe ANSI SGR parser -> DocumentFragment
-const ANSI_COLORS = { 30:"#4B5563",31:"#F87171",32:"#34D399",33:"#FBBF24",34:"#60A5FA",35:"#A78BFA",36:"#22D3EE",37:"#E8EAEF",90:"#6B7280",91:"#FCA5A5",92:"#6EE7B7",93:"#FDE68A",94:"#93C5FD",95:"#C4B5FD",96:"#67E8F9",97:"#FFFFFF" };
+const ANSI_COLORS = { 30:"#64748B",31:"#F87171",32:"#34D399",33:"#FBBF24",34:"#60A5FA",35:"#A78BFA",36:"#38BDF8",37:"#E2E8F0",90:"#94A3B8",91:"#FCA5A5",92:"#6EE7B7",93:"#FDE68A",94:"#93C5FD",95:"#C4B5FD",96:"#67E8F9",97:"#FFFFFF" };
 function renderAnsiLine(line) {
   const row = document.createElement("div");
   const re = /\x1b\[([0-9;]*)m/g;
@@ -288,9 +307,10 @@ async function pollStats() {
   document.getElementById("stat-ram").textContent = `${Math.round(s.ram_mb)}MB`;
   document.getElementById("stat-uptime").textContent = s.uptime_seconds > 0 ? `${s.uptime_seconds}s` : "-";
   document.getElementById("stat-restarts").textContent = s.restart_count;
-  document.getElementById("pill-state").textContent = s.crash_loop ? "crash loop" : s.status;
-  const dot = document.getElementById("dot-state");
-  dot.className = "dot " + (s.status === "running" ? "dot-ok" : s.crash_loop ? "dot-err" : "dot-dim");
+  const pill = document.getElementById("pill-state");
+  pill.textContent = s.crash_loop ? "crash loop" : s.status;
+  pill.className = "pill " + (s.crash_loop ? "pill-err" : s.status === "running" ? "pill-ok" : "");
+  document.getElementById("dot-state").className = "dot " + (s.status === "running" ? "dot-ok" : s.crash_loop ? "dot-err" : "dot-dim");
 }
 setInterval(pollStats, 3000);
 
@@ -343,8 +363,11 @@ document.getElementById("settings-form").addEventListener("submit", async (e) =>
   const data = await res.json().catch(() => ({}));
   showToast(res.ok ? "Settings saved" : (data.detail || "Update failed"), res.ok ? "ok" : "err");
 });
+function armDeleteBot() {
+  document.getElementById("btn-delete-arm").style.display = "none";
+  document.getElementById("btn-delete-confirm").style.display = "inline-flex";
+}
 async function deleteBot() {
-  if (!confirm("Delete this bot and all its files?")) return;
   const res = await fetch(`/bots/${botId}`, { method: "DELETE" });
   if (!res.ok) return showToast((await res.json().catch(() => ({}))).detail || "Delete failed", "err");
   location.href = "/";

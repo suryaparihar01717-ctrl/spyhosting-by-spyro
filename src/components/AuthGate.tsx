@@ -85,9 +85,14 @@ export function AuthGate({
     void refreshChallenge();
   }, [mode, isSetup]);
 
+  const effectiveTurnstileKey =
+    authStatus.turnstileSiteKey && !/^(none|null|false|off|disabled)$/i.test(authStatus.turnstileSiteKey.trim())
+      ? authStatus.turnstileSiteKey.trim()
+      : '';
+
   // Load Cloudflare Turnstile only when site key is explicitly configured
   useEffect(() => {
-    const siteKey = authStatus.turnstileSiteKey;
+    const siteKey = effectiveTurnstileKey;
     if (!siteKey || pending2Fa) return;
 
     const renderWidget = () => {
@@ -121,7 +126,7 @@ export function AuthGate({
         turnstileWidgetId.current = null;
       }
     };
-  }, [authStatus.turnstileSiteKey, pending2Fa, mode]);
+  }, [effectiveTurnstileKey, pending2Fa, mode]);
 
   useEffect(() => {
     if (!lockUntil) return;
@@ -167,9 +172,9 @@ export function AuthGate({
 
       const securityFields = {
         hp_field: honeypot,
-        turnstileToken: authStatus.turnstileSiteKey ? turnstileToken : undefined,
-        challengeToken: !authStatus.turnstileSiteKey ? challenge?.challengeToken : undefined,
-        challengeAnswer: !authStatus.turnstileSiteKey ? challengeAnswer.trim() : undefined,
+        turnstileToken: effectiveTurnstileKey ? turnstileToken : undefined,
+        challengeToken: !effectiveTurnstileKey ? challenge?.challengeToken : undefined,
+        challengeAnswer: !effectiveTurnstileKey ? challengeAnswer.trim() : undefined,
       };
 
       if (mode === 'vcode' && !isSetup) {
@@ -221,7 +226,7 @@ export function AuthGate({
 
   const isLocked = remainingSec > 0;
   const isBanNotice = /banned/i.test(sessionNotice || error);
-  const usingTurnstile = Boolean(authStatus.turnstileSiteKey);
+  const usingTurnstile = Boolean(effectiveTurnstileKey);
 
   return (
     <div className="flex min-h-screen items-center justify-center py-10">

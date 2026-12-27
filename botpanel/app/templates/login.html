@@ -6,68 +6,136 @@
 {% endif %}
 {% endblock %}
 {% block auth_content %}
-<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:var(--bg)">
-  <div class="card" style="width:100%;max-width:380px;background:var(--surface);backdrop-filter:blur(16px);padding:28px">
-    <h1 style="margin:0;font-size:20px;font-weight:600;letter-spacing:-0.01em">{{ app_name }}</h1>
-    <p class="dim" style="margin:6px 0 0;font-size:13px">Administrator access required.</p>
+<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px 16px;position:relative;z-index:1">
+  <div class="card-strong" style="width:100%;max-width:440px;position:relative;overflow:hidden">
+    <div aria-hidden="true" style="position:absolute;left:24px;right:24px;top:0;height:1px;background:linear-gradient(90deg,transparent,rgba(56,189,248,0.7),transparent)"></div>
+
+    <div style="display:flex;flex-direction:column;align-items:center;text-align:center">
+      <div class="brand-mark brand-mark-xl">
+        <img src="/static/assets/spyhosting-logo.png" alt="SpyHosting" />
+      </div>
+      <h1 class="font-display" style="margin:18px 0 0;font-size:24px;font-weight:800;letter-spacing:-0.02em;color:var(--text)">
+        Sign In to <span class="accent-gradient-text">{{ app_name }}</span>
+      </h1>
+      <p class="dim" style="margin:6px 0 0;font-size:12px">
+        Isolated Python bot hosting control panel.
+      </p>
+    </div>
+
+    {% if maintenance_mode %}
+    <div class="pill pill-warn" style="width:100%;margin-top:16px;padding:10px 12px;border-radius:var(--radius-sm);white-space:normal;flex-direction:column;align-items:flex-start;gap:2px">
+      <strong style="font-size:11px">Maintenance Mode Active</strong>
+      <span style="font-size:11px;font-family:var(--font-ui)">{{ maintenance_message }}</span>
+    </div>
+    {% endif %}
 
     {% if error %}
-    <div class="pill pill-err" style="width:100%;margin-top:16px;padding:8px 12px;border-radius:var(--radius-sm)">
+    <div class="pill pill-err" style="width:100%;margin-top:16px;padding:10px 12px;border-radius:var(--radius-sm);white-space:normal">
       {{ error }}
     </div>
     {% endif %}
 
-    <form method="post" action="/auth/login-form" style="margin-top:20px;display:flex;flex-direction:column;gap:14px">
-      <div style="position:absolute;left:-10000px;top:auto;width:1px;height:1px;overflow:hidden" aria-hidden="true">
+    <!-- Dual Login Tabs -->
+    <div class="seg-tabs" role="tablist" aria-label="Login type" style="margin-top:20px">
+      <button type="button" role="tab" id="tab-admin" class="seg-tab {% if mode != 'vcode' %}active{% endif %}" onclick="switchLoginMode('admin')">
+        Admin Login
+      </button>
+      <button type="button" role="tab" id="tab-vcode" class="seg-tab {% if mode == 'vcode' %}active{% endif %}" onclick="switchLoginMode('vcode')">
+        V-Code Login
+      </button>
+    </div>
+
+    <form method="post" action="/auth/login-form" style="margin-top:18px;display:flex;flex-direction:column;gap:14px">
+      <input type="hidden" name="mode" id="login-mode-input" value="{{ 'vcode' if mode == 'vcode' else 'admin' }}" />
+
+      <!-- Pre-login Honeypot Trap (CSS off-screen, invisible to real users) -->
+      <div style="position:fixed;left:-9999px;width:1px;height:1px;overflow:hidden;opacity:0" aria-hidden="true">
         <label for="website">Website</label>
         <input id="website" name="website" type="text" tabindex="-1" autocomplete="off" value="" />
       </div>
 
-      <div>
-        <label for="email" class="metric-label">Email</label>
-        <input id="email" name="email" type="email" required autocomplete="username" placeholder="admin@example.com" class="input" />
-      </div>
-      <div>
-        <label for="password" class="metric-label">Password</label>
-        <input id="password" name="password" type="password" required autocomplete="current-password" placeholder="••••••••" class="input" />
+      <!-- Admin Credentials Panel -->
+      <div id="panel-admin" style="{% if mode == 'vcode' %}display:none;{% endif %}flex-direction:column;gap:14px;display:{% if mode == 'vcode' %}none{% else %}flex{% endif %}">
+        <div>
+          <label for="email" class="metric-label" style="text-transform:uppercase;letter-spacing:0.04em">Admin Email</label>
+          <input id="email" name="email" type="email" autocomplete="email" placeholder="admin@example.com" class="input" value="" {% if mode != 'vcode' %}required{% else %}disabled{% endif %} />
+        </div>
+        <div>
+          <label for="password" class="metric-label" style="text-transform:uppercase;letter-spacing:0.04em">Password</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" placeholder="Enter password" class="input" value="" {% if mode != 'vcode' %}required{% else %}disabled{% endif %} />
+        </div>
+        {% if two_factor_enabled %}
+        <div>
+          <label for="otp_code" class="metric-label" style="text-transform:uppercase;letter-spacing:0.04em">Security PIN / 2FA Code</label>
+          <input id="otp_code" name="otp_code" type="password" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code or PIN" class="input mono" value="" {% if mode != 'vcode' %}required{% else %}disabled{% endif %} />
+        </div>
+        {% endif %}
       </div>
 
-      {% if two_factor_enabled %}
-      <div>
-        <label for="otp_code" class="metric-label">Security PIN / 2FA Code</label>
-        <input id="otp_code" name="otp_code" type="text" inputmode="numeric" autocomplete="one-time-code" required placeholder="6-digit code or PIN" class="input mono" />
+      <!-- V-Code Credentials Panel -->
+      <div id="panel-vcode" style="flex-direction:column;gap:14px;display:{% if mode == 'vcode' %}flex{% else %}none{% endif %}">
+        <div>
+          <label for="vname" class="metric-label" style="text-transform:uppercase;letter-spacing:0.04em">V-Name</label>
+          <input id="vname" name="vname" type="text" autocomplete="username" placeholder="Enter your V-Name" class="input mono" value="" {% if mode == 'vcode' %}required{% else %}disabled{% endif %} />
+        </div>
+        <div>
+          <label for="vcode" class="metric-label" style="text-transform:uppercase;letter-spacing:0.04em">V-Code</label>
+          <input id="vcode" name="vcode" type="password" autocomplete="off" placeholder="Enter your access V-Code" class="input mono" value="" {% if mode == 'vcode' %}required{% else %}disabled{% endif %} />
+        </div>
       </div>
-      {% endif %}
 
       {% if turnstile_site_key %}
       <div style="display:flex;justify-content:center;padding-top:4px">
-        <div class="cf-turnstile" data-sitekey="{{ turnstile_site_key }}"></div>
+        <div class="cf-turnstile" data-sitekey="{{ turnstile_site_key }}" data-theme="light"></div>
       </div>
       {% else %}
-      <div>
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
-          <label for="challenge_answer" class="metric-label" id="challenge-prompt">{{ challenge_prompt }}</label>
-          <button type="button" class="btn btn-sm" id="btn-refresh-challenge" style="padding:2px 8px;font-size:11px">Refresh</button>
+      <div style="border:1px solid rgba(203,213,225,0.85);background:rgba(248,250,252,0.88);border-radius:var(--radius-sm);padding:10px 12px">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+          <label for="challenge_answer" class="metric-label" style="margin:0;text-transform:uppercase;letter-spacing:0.04em">
+            Human Check: <span id="challenge-prompt" class="mono" style="color:var(--accent-b)">{{ challenge_prompt }}</span>
+          </label>
+          <button type="button" class="btn btn-sm" id="btn-refresh-challenge" style="padding:3px 9px;font-size:11px">New</button>
         </div>
         <input type="hidden" name="challenge_token" id="challenge_token" value="{{ challenge_token }}" />
-        <input id="challenge_answer" name="challenge_answer" type="text" inputmode="numeric" required autocomplete="off" placeholder="Enter answer" class="input mono" />
+        <input id="challenge_answer" name="challenge_answer" type="text" inputmode="numeric" required autocomplete="off" placeholder="Enter result" class="input mono" style="padding:7px 10px;font-size:12px" />
       </div>
       {% endif %}
 
-      <button type="submit" class="btn btn-primary" style="width:100%;padding:10px 14px;margin-top:4px">
-        Sign In
+      <button type="submit" id="submit-btn" class="btn btn-primary" style="width:100%;padding:11px 16px;font-size:13px;margin-top:2px">
+        {{ 'Sign In with V-Code' if mode == 'vcode' else 'Sign In' }}
       </button>
     </form>
 
-    <p class="dim" style="margin:16px 0 0;font-size:11px;text-align:center">
+    <p class="muted" style="margin:16px 0 0;font-size:11px;text-align:center;font-weight:500">
       Protected session • Rate-limited • Attempts are logged
     </p>
   </div>
 </div>
 {% endblock %}
 {% block scripts %}
-{% if not turnstile_site_key %}
 <script>
+  function switchLoginMode(nextMode) {
+    const isVcode = nextMode === "vcode";
+    document.getElementById("login-mode-input").value = isVcode ? "vcode" : "admin";
+    document.getElementById("tab-admin").classList.toggle("active", !isVcode);
+    document.getElementById("tab-vcode").classList.toggle("active", isVcode);
+
+    const adminPanel = document.getElementById("panel-admin");
+    const vcodePanel = document.getElementById("panel-vcode");
+    adminPanel.style.display = isVcode ? "none" : "flex";
+    vcodePanel.style.display = isVcode ? "flex" : "none";
+
+    ["email", "password", "otp_code"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) { el.disabled = isVcode; el.required = !isVcode; }
+    });
+    ["vname", "vcode"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) { el.disabled = !isVcode; el.required = isVcode; }
+    });
+    document.getElementById("submit-btn").textContent = isVcode ? "Sign In with V-Code" : "Sign In";
+  }
+
   const refreshBtn = document.getElementById("btn-refresh-challenge");
   if (refreshBtn) {
     refreshBtn.addEventListener("click", async () => {
@@ -82,5 +150,4 @@
     });
   }
 </script>
-{% endif %}
 {% endblock %}

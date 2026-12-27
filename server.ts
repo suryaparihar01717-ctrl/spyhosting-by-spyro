@@ -8,6 +8,7 @@ import http from 'http';
 import os from 'os';
 import path from 'path';
 import { WebSocket, WebSocketServer } from 'ws';
+import zlib from 'zlib';
 
 dotenv.config();
 
@@ -56,12 +57,20 @@ function loadOrCreateHexFile(filePath: string, bytes = 32): Buffer {
   return key;
 }
 
+function cleanEnvVal(raw: string | undefined): string {
+  const v = (raw || '').trim();
+  if (!v || /^(none|null|false|off|disabled)$/i.test(v)) return '';
+  return v;
+}
+
 const SESSION_SECRET = process.env.SESSION_SECRET || loadOrCreateHexFile(SESSION_SECRET_FILE, 32).toString('hex');
 const VCODE_ENC_KEY = loadOrCreateHexFile(VCODES_KEY_FILE, 32);
-const TURNSTILE_SITE_KEY = (process.env.TURNSTILE_SITE_KEY || '').trim();
-const TURNSTILE_SECRET_KEY = (process.env.TURNSTILE_SECRET_KEY || '').trim();
+const TURNSTILE_SITE_KEY = cleanEnvVal(process.env.TURNSTILE_SITE_KEY);
+const TURNSTILE_SECRET_KEY = cleanEnvVal(process.env.TURNSTILE_SECRET_KEY);
+const ENV_ADMIN_PIN = cleanEnvVal(process.env.ADMIN_PIN);
+const ENV_ADMIN_TOTP_SECRET = cleanEnvVal(process.env.ADMIN_TOTP_SECRET).toUpperCase();
 const ALLOWED_ORIGINS = new Set(
-  (process.env.ALLOWED_ORIGINS || '')
+  cleanEnvVal(process.env.ALLOWED_ORIGINS)
     .split(',')
     .map((o) => o.trim().replace(/\/+$/, '').toLowerCase())
     .filter(Boolean)
@@ -70,9 +79,63 @@ const ALLOWED_ORIGINS = new Set(
 const MAX_DISK_BYTES = 1024 * 1024 * 1024;
 const MAX_ZIP_EXTRACT_FILES = 200;
 const MAX_ZIP_EXTRACT_BYTES = 64 * 1024 * 1024;
+const MAX_ZIP_COMPRESSION_RATIO = 100;
 const CRASH_LOOP_THRESHOLD = 5;
 const CRASH_LOOP_WINDOW_MS = 10 * 60 * 1000;
 const ENV_KEY_RE = /^[A-Z_][A-Z0-9_]{0,127}$/;
+const BLOCKED_ENV_KEYS = new Set([
+  'PATH',
+  'HOME',
+  'TMPDIR',
+  'TEMP',
+  'TMP',
+  'LANG',
+  'LC_ALL',
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'LD_AUDIT',
+  'LD_DEBUG_OUTPUT',
+  'DYLD_INSERT_LIBRARIES',
+  'DYLD_LIBRARY_PATH',
+  'DYLD_FRAMEWORK_PATH',
+  'PYTHONSTARTUP',
+  'PYTHONPATH',
+  'PYTHONHOME',
+  'PYTHONUSERBASE',
+  'PYTHONINSPECT',
+  'PIP_CONFIG_FILE',
+  'PIP_CACHE_DIR',
+  'PIP_INDEX_URL',
+  'PIP_EXTRA_INDEX_URL',
+  'UV_INDEX_URL',
+  'NODE_OPTIONS',
+  'NODE_PATH',
+  'NODE_EXTRA_CA_CERTS',
+  'NPM_CONFIG_CACHE',
+  'NPM_CONFIG_USERCONFIG',
+  'NPM_CONFIG_GLOBALCONFIG',
+  'NPM_CONFIG_PREFIX',
+  'PERL5OPT',
+  'PERL5LIB',
+  'RUBYOPT',
+  'RUBYLIB',
+  'BASH_ENV',
+  'ENV',
+  'SHELL',
+  'IFS',
+  'CDPATH',
+  'GLOBIGNORE',
+  'GIT_SSH_COMMAND',
+  'GIT_ASKPASS',
+  'GIT_EXEC_PATH',
+  'GIT_TEMPLATE_DIR',
+]);
+const CRON_FIELD_RE = /^(\*|[0-9]{1,2}(-[0-9]{1,2})?)(\/[0-9]{1,2})?(,(\*|[0-9]{1,2}(-[0-9]{1,2})?)(\/[0-9]{1,2})?)*$/;
+function isValidCronExpression(expr: string): boolean {
+  const fields = expr.trim().split(/\s+/);
+  if (fields.length !== 5) return false;
+  return fields.every((f) => f.length <= 32 && CRON_FIELD_RE.test(f));
+}
 const BOT_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$/;
 const VNAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,47}$/;
 const NPM_PKG_RE = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*(@[a-zA-Z0-9._^~<>= -]+)?$/;
@@ -128,9 +191,11 @@ interface SecurityAuditEntry {
     | 'login.blocked'
     | 'vcode.created'
     | 'vcode.updated'
+    | 'vcode.revealed'
     | 'vcode.banned'
     | 'vcode.unbanned'
     | 'vcode.deleted'
+    | 'env.revealed'
     | 'session.terminated'
     | 'session.terminated_all'
     | 'ip.banned'
@@ -398,20 +463,44 @@ function parseCookies(header: string | undefined): Record<string, string> {
   return out;
 }
 
+function normalizeIpAddress(raw: string | undefined): string {
+  const cleaned = String(raw || '').trim();
+  if (!cleaned) return 'unknown';
+  return cleaned.startsWith('::ffff:') ? cleaned.slice(7) : cleaned;
+}
+
+function isTrustProxyEnabled(): boolean {
+  return process.env.TRUST_PROXY === 'true' || process.env.RENDER === 'true';
+}
+
 function getClientIp(req: Request | http.IncomingMessage): string {
-  const fwd = req.headers['x-forwarded-for'];
-  if (typeof fwd === 'string' && fwd.trim()) {
-    return fwd.split(',')[0].trim();
+  // Only trust X-Forwarded-For when explicitly deployed behind a reverse proxy (TRUST_PROXY=true or RENDER=true).
+  // When disabled, ignore forwarded headers completely and use the real TCP peer socket address.
+  if (isTrustProxyEnabled()) {
+    const expressIp = (req as Request).ip;
+    if (expressIp) {
+      return normalizeIpAddress(expressIp);
+    }
+    const fwd = req.headers['x-forwarded-for'];
+    if (typeof fwd === 'string' && fwd.trim()) {
+      const hops = fwd.split(',').map((s) => s.trim()).filter(Boolean);
+      if (hops.length > 0) {
+        return normalizeIpAddress(hops[hops.length - 1]);
+      }
+    }
   }
-  return (req as Request).ip || req.socket?.remoteAddress || 'unknown';
+  return normalizeIpAddress(req.socket?.remoteAddress);
 }
 
 function setSessionCookie(res: Response, token: string, maxAgeMs: number, req?: Request): void {
   const maxAgeSec = Math.max(60, Math.floor(maxAgeMs / 1000));
+  const fwdProto = isTrustProxyEnabled()
+    ? String(req?.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase()
+    : '';
   const isHttps =
     process.env.FORCE_SECURE_COOKIE === 'true' ||
     Boolean(req?.secure) ||
-    String(req?.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'https';
+    fwdProto === 'https';
   const parts = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'Path=/',
@@ -424,10 +513,13 @@ function setSessionCookie(res: Response, token: string, maxAgeMs: number, req?: 
 }
 
 function clearSessionCookie(res: Response, req?: Request): void {
+  const fwdProto = isTrustProxyEnabled()
+    ? String(req?.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase()
+    : '';
   const isHttps =
     process.env.FORCE_SECURE_COOKIE === 'true' ||
     Boolean(req?.secure) ||
-    String(req?.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'https';
+    fwdProto === 'https';
   const parts = [`${SESSION_COOKIE_NAME}=`, 'Path=/', 'HttpOnly', 'SameSite=Strict', 'Max-Age=0'];
   if (isHttps) parts.push('Secure');
   res.setHeader('Set-Cookie', parts.join('; '));
@@ -786,6 +878,20 @@ const admin2FaStore: Admin2FaStore = {
   ...readJsonFile<Partial<Admin2FaStore>>(SETTINGS_2FA_FILE, {}),
 };
 
+if (!fs.existsSync(SETTINGS_2FA_FILE) && (ENV_ADMIN_PIN || ENV_ADMIN_TOTP_SECRET)) {
+  admin2FaStore.enabled = true;
+  if (ENV_ADMIN_PIN) {
+    const hashed = hashPassword(ENV_ADMIN_PIN);
+    admin2FaStore.pinHash = hashed.hash;
+    admin2FaStore.pinSalt = hashed.salt;
+    admin2FaStore.method = 'pin';
+  }
+  if (ENV_ADMIN_TOTP_SECRET) {
+    admin2FaStore.totpSecretEnc = encryptVCode(ENV_ADMIN_TOTP_SECRET);
+    if (!ENV_ADMIN_PIN) admin2FaStore.method = 'totp';
+  }
+}
+
 function saveAdmin2Fa(): void {
   writeJsonFile(SETTINGS_2FA_FILE, admin2FaStore);
 }
@@ -1077,14 +1183,13 @@ function consumePending2FaToken(jti: string, exp: number): void {
 function isOriginAllowed(originHeader: string | undefined, hostHeader: string | undefined): boolean {
   if (!originHeader) return true;
   const cleanOrigin = originHeader.trim().replace(/\/+$/, '').toLowerCase();
+  if (!cleanOrigin || cleanOrigin === 'null') return false;
   if (ALLOWED_ORIGINS.has(cleanOrigin)) return true;
   try {
     const parsed = new URL(cleanOrigin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
     const reqHost = (hostHeader || '').split(',')[0].trim().toLowerCase();
     if (reqHost && parsed.host.toLowerCase() === reqHost) return true;
-    if (process.env.NODE_ENV !== 'production' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')) {
-      return true;
-    }
   } catch {
     return false;
   }
@@ -1273,13 +1378,22 @@ function buildIsolatedEnv(bot: BotRecord): NodeJS.ProcessEnv {
   const venvSp = findVenvSitePackages(botDir);
   const sharedSp = getSharedPythonSitePackages(bot.runtimeVersion);
   const pyPaths = [pyLocal, ...(venvSp ? [venvSp] : []), sharedSp];
-  if (bot.env.PYTHONPATH) pyPaths.push(bot.env.PYTHONPATH);
 
-  // Strictly allow only safe OS paths + shared cache dirs + bot-specific env vars (never leak host secrets!)
+  const safeBotEnv: Record<string, string> = {};
+  for (const [k, v] of Object.entries(bot.env)) {
+    const upperKey = k.toUpperCase();
+    if (!ENV_KEY_RE.test(k) || BLOCKED_ENV_KEYS.has(upperKey) || String(v).includes('\0')) continue;
+    safeBotEnv[k] = String(v);
+  }
+
+  // Filter dangerous loader/interpreter overrides and ensure sandbox variables cannot be overwritten
   return {
+    ...safeBotEnv,
     PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
     HOME: botDir,
     TMPDIR: botDir,
+    TEMP: botDir,
+    TMP: botDir,
     LANG: 'C.UTF-8',
     PYTHONUNBUFFERED: '1',
     PYTHONDONTWRITEBYTECODE: '1',
@@ -1288,7 +1402,6 @@ function buildIsolatedEnv(bot: BotRecord): NodeJS.ProcessEnv {
     PYTHONPATH: pyPaths.join(path.delimiter),
     NODE_ENV: 'production',
     PORT: String(bot.ports.find((p) => p.primary)?.internal || 3000),
-    ...bot.env,
   };
 }
 
@@ -1366,7 +1479,9 @@ function createBackupSnapshot(bot: BotRecord, label?: string): BackupItem {
     const entries = listFilesRecursive(botDir);
     for (const item of entries) {
       if (item.type === 'file') {
-        const abs = path.join(botDir, item.path);
+        const abs = getSafePath(botDir, item.path);
+        const lstat = fs.lstatSync(abs);
+        if (lstat.isSymbolicLink() || !lstat.isFile()) continue;
         const dirName = path.dirname(item.path);
         zip.addLocalFile(abs, dirName === '.' ? '' : dirName);
         fileCount += 1;
@@ -1421,6 +1536,49 @@ function addLocalDirectorySafeToZip(zip: AdmZip, rootDir: string, currentDir: st
   }
 }
 
+function readZipEntrySafe(entry: AdmZip.IZipEntry, remainingBytes: number): Buffer {
+  const declaredSize = Number(entry.header.size || 0);
+  const compressedSize = Number(entry.header.compressedSize || 0);
+  if (declaredSize > remainingBytes || declaredSize > MAX_ZIP_EXTRACT_BYTES) {
+    throw new Error('Uncompressed archive payload exceeds 64 MB safety limit.');
+  }
+  if (
+    compressedSize > 0 &&
+    declaredSize > 1024 * 1024 &&
+    declaredSize / compressedSize > MAX_ZIP_COMPRESSION_RATIO
+  ) {
+    throw new Error('Suspicious compression ratio rejected.');
+  }
+  const method = entry.header.method;
+  const rawCompressed = entry.getCompressedData();
+  if (method === 0) {
+    if (rawCompressed.length > remainingBytes) {
+      throw new Error('Uncompressed archive payload exceeds 64 MB safety limit.');
+    }
+    return rawCompressed;
+  }
+  if (method === 8) {
+    try {
+      const inflated = zlib.inflateRawSync(rawCompressed, { maxOutputLength: Math.max(1, remainingBytes) });
+      if (
+        rawCompressed.length > 0 &&
+        inflated.length > 1024 * 1024 &&
+        inflated.length / rawCompressed.length > MAX_ZIP_COMPRESSION_RATIO
+      ) {
+        throw new Error('Suspicious compression ratio rejected.');
+      }
+      return inflated;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'ERR_BUFFER_TOO_LARGE') {
+        throw new Error('Uncompressed archive payload exceeds 64 MB safety limit.');
+      }
+      throw err;
+    }
+  }
+  throw new Error(`Unsupported ZIP compression method (${method}).`);
+}
+
 function extractZipSafe(zip: AdmZip, destDir: string, maxDiskBytes: number, subPrefix = ''): string[] {
   const entries = zip.getEntries();
   if (entries.length > MAX_ZIP_EXTRACT_FILES) {
@@ -1436,7 +1594,8 @@ function extractZipSafe(zip: AdmZip, destDir: string, maxDiskBytes: number, subP
     if (entry.isDirectory) continue;
     const rel = subPrefix ? `${subPrefix}/${entry.entryName}` : entry.entryName;
     const target = getSafePath(destDir, rel);
-    const data = entry.getData();
+    const remainingLimit = Math.min(MAX_ZIP_EXTRACT_BYTES - totalUncompressed, Math.max(0, maxDiskBytes - baseUsed - totalUncompressed));
+    const data = readZipEntrySafe(entry, remainingLimit);
     totalUncompressed += data.length;
     if (totalUncompressed > MAX_ZIP_EXTRACT_BYTES) {
       throw new Error('Uncompressed archive payload exceeds 64 MB safety limit.');
@@ -1477,7 +1636,7 @@ function verifyBackupIntegrity(bot: BotRecord, item: BackupItem): { ok: boolean;
       }
       if (entry.isDirectory) continue;
       getSafePath(path.join(BOTS_ROOT, bot.id), entry.entryName);
-      const data = entry.getData();
+      const data = readZipEntrySafe(entry, MAX_ZIP_EXTRACT_BYTES - totalBytes);
       totalBytes += data.length;
       if (totalBytes > MAX_ZIP_EXTRACT_BYTES) {
         return { ok: false, error: 'Backup archive exceeds maximum uncompressed safety size.', entries: 0, sha256: actualSha };
@@ -1984,7 +2143,13 @@ async function installBotDependencies(
   installInFlight.set(bot.id, true);
   try {
     if (bot.runtime === 'node') {
-      const pkgJson = path.join(botDir, 'package.json');
+      let pkgJson: string;
+      try {
+        pkgJson = getSafePath(botDir, 'package.json');
+      } catch {
+        pushLog(bot, 'Unsafe symlink detected on package.json — skipping npm install.', 'ERROR');
+        return { ok: false, exitCode: 1, error: 'Unsafe package.json path.' };
+      }
       if (!fs.existsSync(pkgJson)) {
         pushLog(bot, 'No package.json found — skipping npm install.', 'WARN');
         return { ok: false, exitCode: 2, error: 'package.json not found in workspace.' };
@@ -2075,7 +2240,13 @@ async function installBotDependencies(
       return { ok: false, exitCode: res.exitCode, error: res.stderr || res.error || 'npm install failed.' };
     }
 
-    const reqTxt = path.join(botDir, 'requirements.txt');
+    let reqTxt: string;
+    try {
+      reqTxt = getSafePath(botDir, 'requirements.txt');
+    } catch {
+      pushLog(bot, 'Unsafe symlink detected on requirements.txt — skipping pip install.', 'ERROR');
+      return { ok: false, exitCode: 1, error: 'Unsafe requirements.txt path.' };
+    }
     if (!fs.existsSync(reqTxt)) {
       pushLog(bot, 'No requirements.txt found — skipping pip install.', 'WARN');
       return { ok: false, exitCode: 2, error: 'requirements.txt not found in workspace.' };
@@ -2306,7 +2477,7 @@ async function startLiveBot(bot: BotRecord, actor = 'system'): Promise<{ ok: boo
   const { bin, args } = cmdSpec;
 
   // Warn clearly if entrypoint does not exist yet on disk (still execute so real OS error streams!)
-  const entryAbs = path.join(botDir, bot.entrypoint);
+  const entryAbs = getSafePath(botDir, bot.entrypoint);
   if (!fs.existsSync(entryAbs) && args.includes(bot.entrypoint)) {
     pushLog(bot, `Warning: Entrypoint "${bot.entrypoint}" was not found in /bots/${bot.id.slice(0, 8)}/. Upload it in File Manager.`, 'WARN');
   }
@@ -2827,13 +2998,57 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
   }
   const verified = verifySession(token, getClientIp(req));
   if (!verified.ok) {
-    if (verified.status === 401) clearSessionCookie(res);
+    if (verified.status === 401) clearSessionCookie(res, req);
     res.status(verified.status).json({ detail: verified.reason });
     return;
   }
   req.authUser = verified.user;
   next();
 }
+
+const apiBuckets = new Map<string, number[]>();
+const uploadBuckets = new Map<string, number[]>();
+
+function createSlidingRateLimit(
+  store: Map<string, number[]>,
+  maxRequests: number,
+  windowMs: number,
+  message: string
+) {
+  return (req: AuthedRequest, res: Response, next: NextFunction): void => {
+    const now = Date.now();
+    const actor = req.authUser?.id || getClientIp(req);
+    const key = `${actor}:${getClientIp(req)}`;
+    const recent = (store.get(key) || []).filter((ts) => now - ts < windowMs);
+    if (recent.length >= maxRequests) {
+      const retrySec = Math.max(1, Math.ceil((recent[0] + windowMs - now) / 1000));
+      res.setHeader('Retry-After', String(retrySec));
+      res.status(429).json({ detail: message, retryAfter: retrySec });
+      return;
+    }
+    recent.push(now);
+    store.set(key, recent);
+    if (store.size > 5000) {
+      for (const [k, v] of store.entries()) {
+        if (v.length === 0 || now - v[v.length - 1] >= windowMs) store.delete(k);
+      }
+    }
+    next();
+  };
+}
+
+const apiRateLimit = createSlidingRateLimit(
+  apiBuckets,
+  240,
+  60 * 1000,
+  'Too many API requests. Please slow down.'
+);
+const uploadRateLimit = createSlidingRateLimit(
+  uploadBuckets,
+  25,
+  60 * 1000,
+  'Upload and package installation rate limit exceeded. Please wait a minute.'
+);
 
 function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): void {
   if (!req.authUser || req.authUser.role !== 'admin') {
@@ -2859,7 +3074,7 @@ function getOwnedBot(req: AuthedRequest, res: Response): BotRecord | null {
 
 async function startServer() {
   const app = express();
-  app.set('trust proxy', 1);
+  app.set('trust proxy', isTrustProxyEnabled() ? 1 : false);
   const isProd = process.env.NODE_ENV === 'production';
 
   app.use((req, res, next) => {
@@ -2881,7 +3096,7 @@ async function startServer() {
     if (origin && isOriginAllowed(origin, req.headers.host)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Access-Control-Allow-Credentials', 'true');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
     }
     if (req.method === 'OPTIONS') {
@@ -2894,6 +3109,11 @@ async function startServer() {
     }
 
     if (req.path.startsWith('/api/') && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+      const fetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+      if (fetchSite === 'cross-site') {
+        res.status(403).json({ detail: 'CSRF verification failed: cross-site request blocked.' });
+        return;
+      }
       const checkOrigin = origin || (() => {
         const ref = req.headers.referer;
         if (!ref) return undefined;
@@ -2907,9 +3127,16 @@ async function startServer() {
         res.status(403).json({ detail: 'CSRF verification failed: untrusted origin.' });
         return;
       }
+      const hasSessionCookie = Boolean(parseCookies(req.headers.cookie)[SESSION_COOKIE_NAME]);
+      const hasBearer = String(req.headers.authorization || '').toLowerCase().startsWith('bearer ');
+      if (hasSessionCookie && !hasBearer && !checkOrigin && !req.headers['x-requested-with']) {
+        res.status(403).json({ detail: 'CSRF verification failed: missing same-origin request header.' });
+        return;
+      }
     }
     next();
   });
+  app.use('/api/', apiRateLimit);
   app.use(express.json({ limit: '20mb' }));
 
   async function runPreLoginChecks(
@@ -3024,7 +3251,7 @@ async function startServer() {
       maintenanceMessage: systemSettings.maintenanceMessage,
       announcement: systemSettings.announcement,
       announcementLevel: systemSettings.announcementLevel,
-      turnstileSiteKey: TURNSTILE_SITE_KEY || null,
+      turnstileSiteKey: TURNSTILE_SITE_KEY && TURNSTILE_SECRET_KEY ? TURNSTILE_SITE_KEY : null,
     });
   });
 
@@ -3178,10 +3405,10 @@ async function startServer() {
     }
 
     let ok2fa = false;
-    if (admin2FaStore.method === 'totp' && admin2FaStore.totpSecretEnc) {
-      ok2fa = verifyTotpCode(decryptVCode(admin2FaStore.totpSecretEnc), code);
-    } else if (admin2FaStore.method === 'pin' && admin2FaStore.pinHash) {
-      ok2fa = verifyPassword(code, admin2FaStore.pinSalt, admin2FaStore.pinHash);
+    if (admin2FaStore.totpSecretEnc && verifyTotpCode(decryptVCode(admin2FaStore.totpSecretEnc), code)) {
+      ok2fa = true;
+    } else if (admin2FaStore.pinHash && verifyPassword(code, admin2FaStore.pinSalt, admin2FaStore.pinHash)) {
+      ok2fa = true;
     }
     await constantResponseFloor(startedAt, 180);
 
@@ -3457,9 +3684,10 @@ async function startServer() {
     res.status(201).json({ item: serializeVCode(rec), plainCode: rawCode });
   });
 
-  app.post('/api/admin/vcodes/:id/reveal', requireAuth, requireAdmin, (req, res) => {
+  app.post('/api/admin/vcodes/:id/reveal', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
     const rec = vcodes.get(req.params.id);
     if (!rec) return void res.status(404).json({ detail: 'V-Code not found.' });
+    addSecurityLog('vcode.revealed', req.authUser!.displayName, getClientIp(req), `Revealed V-Code secret for ${rec.vname}.`, rec.vname);
     res.json({ vcode: decryptVCode(rec.vcodeEnc) });
   });
 
@@ -3853,6 +4081,19 @@ async function startServer() {
       return;
     }
 
+    const cronStart = String(req.body?.cronStart || '').trim();
+    const cronStop = String(req.body?.cronStop || '').trim();
+    if ((cronStart && !isValidCronExpression(cronStart)) || (cronStop && !isValidCronExpression(cronStop))) {
+      res.status(400).json({ detail: 'Cron expressions must have 5 valid cron fields (e.g. 0 8 * * *).' });
+      return;
+    }
+
+    const zipData = typeof req.body?.zipData === 'string' ? req.body.zipData : '';
+    if (zipData && zipData.length > Math.ceil((MAX_ZIP_EXTRACT_BYTES * 4) / 3) + 64) {
+      res.status(413).json({ detail: 'Uploaded ZIP payload exceeds maximum size limit.' });
+      return;
+    }
+
     const usedPorts = new Set<number>();
     for (const b of bots.values()) for (const p of b.ports) usedPorts.add(p.external);
     let allocatedPort = 25571;
@@ -3882,8 +4123,8 @@ async function startServer() {
       lastExitCode: null,
       lastExitReason: null,
       crashLoop: false,
-      cronStart: String(req.body?.cronStart || '').trim(),
-      cronStop: String(req.body?.cronStop || '').trim(),
+      cronStart,
+      cronStop,
       cpuPercent: 0,
       ramMb: 0,
       netInBytes: 0,
@@ -3906,7 +4147,6 @@ async function startServer() {
     const botDir = path.join(BOTS_ROOT, id);
     fs.mkdirSync(botDir, { recursive: true });
 
-    const zipData = typeof req.body?.zipData === 'string' ? req.body.zipData : '';
     const gitUrl = gitUrlRaw;
     if (zipData) {
       try {
@@ -3997,8 +4237,20 @@ async function startServer() {
       }
       bot.diskLimitMb = nextDisk;
     }
-    if (typeof req.body?.cronStart === 'string') bot.cronStart = req.body.cronStart.trim();
-    if (typeof req.body?.cronStop === 'string') bot.cronStop = req.body.cronStop.trim();
+    if (typeof req.body?.cronStart === 'string') {
+      const nextCronStart = req.body.cronStart.trim();
+      if (nextCronStart && !isValidCronExpression(nextCronStart)) {
+        return void res.status(400).json({ detail: 'Invalid cronStart expression.' });
+      }
+      bot.cronStart = nextCronStart;
+    }
+    if (typeof req.body?.cronStop === 'string') {
+      const nextCronStop = req.body.cronStop.trim();
+      if (nextCronStop && !isValidCronExpression(nextCronStop)) {
+        return void res.status(400).json({ detail: 'Invalid cronStop expression.' });
+      }
+      bot.cronStop = nextCronStop;
+    }
     addAudit(bot, 'settings.updated', `Updated workspace configuration (${bot.runtime} ${bot.runtimeVersion}).`, user.displayName);
     saveBots();
     res.json(serializeBot(bot));
@@ -4039,6 +4291,7 @@ async function startServer() {
     const bot = getOwnedBot(req, res);
     if (!bot) return;
     stopLiveProcess(bot, 'stop');
+    saveBots();
     res.json(serializeBot(bot));
   });
 
@@ -4046,6 +4299,7 @@ async function startServer() {
     const bot = getOwnedBot(req, res);
     if (!bot) return;
     stopLiveProcess(bot, 'kill');
+    saveBots();
     res.json(serializeBot(bot));
   });
 
@@ -4066,11 +4320,12 @@ async function startServer() {
     res.json(serializeBot(bot));
   });
 
-  app.post('/api/bots/:id/simulate-crash', requireAuth, (req, res) => {
+  app.post('/api/bots/:id/simulate-crash', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
     const bot = getOwnedBot(req, res);
     if (!bot) return;
     stopLiveProcess(bot, 'kill', 'Simulated crash triggered (SIGKILL, exit code 137).');
     triggerCrash(bot, 137, 'Exit Code 137 - Out of Memory / Simulated SIGKILL');
+    saveBots();
     res.json(serializeBot(bot));
   });
 
@@ -4084,30 +4339,42 @@ async function startServer() {
     res.json({ env: items, items });
   });
 
-  app.post('/api/bots/:id/env', requireAuth, (req, res) => {
+  app.post('/api/bots/:id/env', requireAuth, (req: AuthedRequest, res) => {
     const bot = getOwnedBot(req, res);
     if (!bot) return;
     const key = String(req.body?.key || '').trim();
-    const value = String(req.body?.value || '');
+    const value = String(req.body?.value ?? '');
     if (!ENV_KEY_RE.test(key)) {
       return void res.status(400).json({ detail: 'Key must match ^[A-Z_][A-Z0-9_]{0,127}$.' });
     }
+    if (BLOCKED_ENV_KEYS.has(key.toUpperCase())) {
+      return void res.status(400).json({ detail: `Environment key "${key}" is reserved by the runtime sandbox.` });
+    }
+    if (value.includes('\0') || value.length > 32768) {
+      return void res.status(400).json({ detail: 'Invalid environment variable value.' });
+    }
     bot.env[key] = value;
+    saveBots();
+    addAudit(bot, 'env.updated', `Updated env var ${key}.`, req.authUser!.displayName);
     pushLog(bot, `Updated env var ${key} (value hidden). Restart bot to apply.`, 'SYSTEM');
     res.json({ key, maskedValue: maskValue(value) });
   });
 
-  app.get('/api/bots/:id/env/:key/reveal', requireAuth, (req, res) => {
+  app.get('/api/bots/:id/env/:key/reveal', requireAuth, (req: AuthedRequest, res) => {
     const bot = getOwnedBot(req, res);
     if (!bot) return;
     if (!(req.params.key in bot.env)) return void res.status(404).json({ detail: 'Env var not found.' });
+    addAudit(bot, 'env.revealed', `Revealed env var ${req.params.key}.`, req.authUser!.displayName);
+    addSecurityLog('env.revealed', req.authUser!.displayName, getClientIp(req), `Revealed env var ${req.params.key} for bot "${bot.name}".`, bot.name);
     res.json({ key: req.params.key, value: bot.env[req.params.key] });
   });
 
-  app.delete('/api/bots/:id/env/:key', requireAuth, (req, res) => {
+  app.delete('/api/bots/:id/env/:key', requireAuth, (req: AuthedRequest, res) => {
     const bot = getOwnedBot(req, res);
     if (!bot) return;
     delete bot.env[req.params.key];
+    saveBots();
+    addAudit(bot, 'env.deleted', `Deleted env var ${req.params.key}.`, req.authUser!.displayName);
     res.status(204).end();
   });
 
@@ -4127,8 +4394,8 @@ async function startServer() {
     if (!['start', 'stop', 'restart', 'backup', 'command'].includes(action)) {
       return void res.status(400).json({ detail: 'Action must be start, stop, restart, backup, or command.' });
     }
-    if (cron.split(/\s+/).length !== 5) {
-      return void res.status(400).json({ detail: 'Cron must have 5 fields (e.g. 0 8 * * *).' });
+    if (!isValidCronExpression(cron)) {
+      return void res.status(400).json({ detail: 'Cron must have 5 valid fields (e.g. 0 8 * * *).' });
     }
     const item: ScheduleItem = {
       id: nextScheduleId++,
@@ -4140,6 +4407,7 @@ async function startServer() {
       lastRunAt: null,
     };
     bot.schedules.push(item);
+    saveBots();
     addAudit(bot, 'schedule.created', `Added schedule "${name}" (${action}, ${cron}).`);
     pushLog(bot, `Added schedule: ${name} (${action}, ${cron})`, 'SYSTEM');
     res.status(201).json(item);
@@ -4151,6 +4419,7 @@ async function startServer() {
     const item = bot.schedules.find((s) => s.id === Number(req.params.scheduleId));
     if (!item) return void res.status(404).json({ detail: 'Schedule not found.' });
     item.enabled = Boolean(req.body?.enabled);
+    saveBots();
     res.json(item);
   });
 
@@ -4158,6 +4427,7 @@ async function startServer() {
     const bot = getOwnedBot(req, res);
     if (!bot) return;
     bot.schedules = bot.schedules.filter((s) => s.id !== Number(req.params.scheduleId));
+    saveBots();
     addAudit(bot, 'schedule.deleted', `Removed schedule #${req.params.scheduleId}.`);
     res.status(204).end();
   });
@@ -4247,32 +4517,48 @@ async function startServer() {
     });
   });
 
-  // requirements.txt status, download & generation
+  // requirements.txt status, download & generation (symlink-safe via getSafePath)
   app.get('/api/bots/:id/requirements/status', requireAuth, (req, res) => {
     const bot = getOwnedBot(req, res);
     if (!bot) return;
-    const reqPath = path.join(BOTS_ROOT, bot.id, 'requirements.txt');
-    if (!fs.existsSync(reqPath) || !fs.statSync(reqPath).isFile()) {
-      return void res.json({ exists: false, sizeBytes: 0, lineCount: 0, path: 'requirements.txt' });
+    try {
+      const reqPath = getSafePath(path.join(BOTS_ROOT, bot.id), 'requirements.txt');
+      if (!fs.existsSync(reqPath)) {
+        return void res.json({ exists: false, sizeBytes: 0, lineCount: 0, path: 'requirements.txt' });
+      }
+      const lstat = fs.lstatSync(reqPath);
+      if (lstat.isSymbolicLink() || !lstat.isFile()) {
+        return void res.status(400).json({ detail: 'Unsafe requirements.txt path.' });
+      }
+      const content = fs.readFileSync(reqPath, 'utf8');
+      const lines = content.split(/\r?\n/).filter((l) => l.trim() && !l.trim().startsWith('#'));
+      res.json({
+        exists: true,
+        sizeBytes: lstat.size,
+        lineCount: lines.length,
+        path: 'requirements.txt',
+      });
+    } catch (err) {
+      res.status(400).json({ detail: scrubError(err, 'Invalid requirements.txt path.') });
     }
-    const content = fs.readFileSync(reqPath, 'utf8');
-    const lines = content.split(/\r?\n/).filter((l) => l.trim() && !l.trim().startsWith('#'));
-    res.json({
-      exists: true,
-      sizeBytes: fs.statSync(reqPath).size,
-      lineCount: lines.length,
-      path: 'requirements.txt',
-    });
   });
 
   app.get('/api/bots/:id/requirements/download', requireAuth, (req, res) => {
     const bot = getOwnedBot(req, res);
     if (!bot) return;
-    const reqPath = path.join(BOTS_ROOT, bot.id, 'requirements.txt');
-    if (!fs.existsSync(reqPath) || !fs.statSync(reqPath).isFile()) {
-      return void res.status(404).json({ detail: 'requirements.txt does not exist in this bot workspace.' });
+    try {
+      const reqPath = getSafePath(path.join(BOTS_ROOT, bot.id), 'requirements.txt');
+      if (!fs.existsSync(reqPath)) {
+        return void res.status(404).json({ detail: 'requirements.txt does not exist in this bot workspace.' });
+      }
+      const lstat = fs.lstatSync(reqPath);
+      if (lstat.isSymbolicLink() || !lstat.isFile()) {
+        return void res.status(400).json({ detail: 'Unsafe requirements.txt path.' });
+      }
+      res.download(reqPath, `${bot.name}-requirements.txt`);
+    } catch (err) {
+      res.status(400).json({ detail: scrubError(err, 'Invalid requirements.txt path.') });
     }
-    res.download(reqPath, `${bot.name}-requirements.txt`);
   });
 
   app.post('/api/bots/:id/requirements/generate', requireAuth, async (req, res) => {
@@ -4311,7 +4597,9 @@ async function startServer() {
       for (const f of listFilesRecursive(botDir)) {
         if (f.type === 'file' && f.path.endsWith('.py')) {
           try {
-            const src = fs.readFileSync(path.join(botDir, f.path), 'utf8');
+            const safePy = getSafePath(botDir, f.path);
+            if (fs.lstatSync(safePy).isSymbolicLink()) continue;
+            const src = fs.readFileSync(safePy, 'utf8');
             for (const m of src.matchAll(/^(?:from|import)\s+([a-zA-Z0-9_]+)/gm)) {
               const mod = m[1];
               if (!stdlib.has(mod) && !fs.existsSync(path.join(botDir, `${mod}.py`)) && !fs.existsSync(path.join(botDir, mod))) {
@@ -4328,16 +4616,20 @@ async function startServer() {
 
     const content = lines.length > 0 ? `${lines.join('\n')}\n` : '';
     if (saveToFile) {
-      const target = path.join(botDir, 'requirements.txt');
-      fs.writeFileSync(target, content, 'utf8');
-      pushLog(bot, `Generated requirements.txt (${lines.length} package(s)).`, 'SYSTEM');
-      addAudit(bot, 'requirements.generated', `Generated requirements.txt with ${lines.length} package(s).`);
+      try {
+        const target = getSafePath(botDir, 'requirements.txt');
+        fs.writeFileSync(target, content, 'utf8');
+        pushLog(bot, `Generated requirements.txt (${lines.length} package(s)).`, 'SYSTEM');
+        addAudit(bot, 'requirements.generated', `Generated requirements.txt with ${lines.length} package(s).`);
+      } catch (err) {
+        return void res.status(400).json({ detail: scrubError(err, 'Unsafe requirements.txt path.') });
+      }
     }
     res.json({ content, count: lines.length, saved: saveToFile });
   });
 
   // REAL single-package installer with Shared Server Package Pool reuse
-  app.post('/api/bots/:id/packages/install', requireAuth, async (req, res) => {
+  app.post('/api/bots/:id/packages/install', requireAuth, uploadRateLimit, async (req, res) => {
     const bot = getOwnedBot(req, res);
     if (!bot) return;
     const pkg = String(req.body?.packageName || '').trim();
@@ -4431,11 +4723,12 @@ async function startServer() {
     res.json({ backups: bot.backups });
   });
 
-  app.post('/api/bots/:id/backups', requireAuth, (req, res) => {
+  app.post('/api/bots/:id/backups', requireAuth, uploadRateLimit, (req, res) => {
     const bot = getOwnedBot(req, res);
     if (!bot) return;
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
     const record = createBackupSnapshot(bot, name || undefined);
+    saveBots();
     pushLog(bot, `Created backup ${record.name} (${record.fileCount} files, SHA-256: ${record.sha256.slice(0, 12)}...).`, 'SYSTEM');
     addAudit(bot, 'backup.created', `Created snapshot ${record.name} (${record.fileCount} files).`);
     res.status(201).json(record);
@@ -4493,6 +4786,7 @@ async function startServer() {
     const item = bot.backups.find((b) => b.id === req.params.backupId);
     if (!item) return void res.status(404).json({ detail: 'Backup not found.' });
     bot.backups = bot.backups.filter((b) => b.id !== item.id);
+    saveBots();
     const zipPath = path.join(BACKUPS_ROOT, bot.id, `${item.id}.zip`);
     if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
     addAudit(bot, 'backup.deleted', `Deleted snapshot ${item.name}.`);
@@ -4530,6 +4824,7 @@ async function startServer() {
       primary: bot.ports.length === 0,
     };
     bot.ports.push(entry);
+    saveBots();
     addAudit(bot, 'port.allocated', `Allocated port ${external}->${internal} (${proto}).`);
     res.status(201).json(entry);
   });
@@ -4543,6 +4838,7 @@ async function startServer() {
     if (req.body?.primary === true) {
       for (const p of bot.ports) p.primary = p.id === item.id;
     }
+    saveBots();
     res.json(item);
   });
 
@@ -4551,6 +4847,7 @@ async function startServer() {
     if (!bot) return;
     bot.ports = bot.ports.filter((p) => p.id !== Number(req.params.portId));
     if (bot.ports.length > 0 && !bot.ports.some((p) => p.primary)) bot.ports[0].primary = true;
+    saveBots();
     addAudit(bot, 'port.removed', `Removed port allocation #${req.params.portId}.`);
     res.status(204).end();
   });
@@ -4628,11 +4925,14 @@ async function startServer() {
     }
   });
 
-  app.post('/api/bots/:id/files/upload-zip', requireAuth, (req, res) => {
+  app.post('/api/bots/:id/files/upload-zip', requireAuth, uploadRateLimit, (req, res) => {
     const bot = getOwnedBot(req, res);
     if (!bot) return;
     const base64 = String(req.body?.data || '');
     if (!base64) return void res.status(400).json({ detail: 'Missing zip payload.' });
+    if (base64.length > Math.ceil((MAX_ZIP_EXTRACT_BYTES * 4) / 3) + 64) {
+      return void res.status(413).json({ detail: 'Uploaded ZIP payload exceeds safety limit.' });
+    }
     const botDir = path.join(BOTS_ROOT, bot.id);
     const limitBytes = Math.min(MAX_DISK_BYTES, bot.diskLimitMb * 1024 * 1024);
     try {
@@ -4787,7 +5087,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/bots/:id/files/extract', requireAuth, (req, res) => {
+  app.post('/api/bots/:id/files/extract', requireAuth, uploadRateLimit, (req, res) => {
     const bot = getOwnedBot(req, res);
     if (!bot) return;
     const botDir = path.join(BOTS_ROOT, bot.id);
@@ -4828,7 +5128,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/bots/:id/files/install', requireAuth, async (req, res) => {
+  app.post('/api/bots/:id/files/install', requireAuth, uploadRateLimit, async (req, res) => {
     const bot = getOwnedBot(req, res);
     if (!bot) return;
     const result = await installBotDependencies(bot);
@@ -4843,11 +5143,16 @@ async function startServer() {
   const wss = new WebSocketServer({ server, path: '/ws/logs' });
 
   wss.on('connection', (ws, req) => {
-    if (req.headers.origin && !isOriginAllowed(req.headers.origin, req.headers.host)) {
+    const fetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+    if (fetchSite === 'cross-site' || (req.headers.origin && !isOriginAllowed(req.headers.origin, req.headers.host))) {
       ws.close(1008, 'Untrusted origin');
       return;
     }
     const url = new URL(req.url || '/', `http://localhost:${PORT}`);
+    if (url.searchParams.has('token')) {
+      ws.close(1008, 'Query token authentication is not permitted');
+      return;
+    }
     const botId = url.searchParams.get('botId') || '';
     const cookies = parseCookies(req.headers.cookie);
     const token = cookies[SESSION_COOKIE_NAME] || '';

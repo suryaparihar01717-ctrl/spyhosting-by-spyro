@@ -18,7 +18,7 @@ from croniter import croniter
 from app.config import get_settings
 from app.db import db
 from app.git_sync import restore_repo_into_bots_dir, send_telegram_alert
-from app.security import get_bot_dir, redact_secrets, resolve_safe_path
+from app.security import BLOCKED_ENV_KEYS, ENV_KEY_RE, get_bot_dir, redact_secrets, resolve_safe_path
 
 settings = get_settings()
 panel_log = logging.getLogger("botpanel.manager")
@@ -169,6 +169,8 @@ class ProcessManager:
             raise RuntimeError(msg)
 
         pkg_dir = bot_dir / ".py_packages"
+        if os.path.lexists(pkg_dir) and os.path.islink(pkg_dir):
+            raise RuntimeError("Unsafe symbolic link detected on .py_packages.")
         pkg_dir.mkdir(parents=True, exist_ok=True)
         self._emit_log(bot_id, "Installing dependencies offline from /app/wheels...", "SYSTEM")
         proc = await asyncio.create_subprocess_exec(
@@ -352,16 +354,24 @@ class ProcessManager:
         if pkg_dir.exists():
             python_path_parts.insert(0, str(pkg_dir))
 
+        safe_env_map = {
+            k: v
+            for k, v in env_map.items()
+            if ENV_KEY_RE.match(k) and k.upper() not in BLOCKED_ENV_KEYS and "\x00" not in v
+        }
+
         clean_env = {
+            **safe_env_map,
             "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
             "HOME": "/tmp",
             "TMPDIR": "/tmp",
+            "TEMP": "/tmp",
+            "TMP": "/tmp",
             "PYTHONPATH": ":".join(python_path_parts),
             "PYTHONUNBUFFERED": "1",
             "PYTHONDONTWRITEBYTECODE": "1",
             "FORCE_COLOR": "1",
             "TERM": "xterm-256color",
-            **env_map,
         }
 
         proc = await asyncio.create_subprocess_exec(

@@ -20,14 +20,26 @@ class User:
     email: str
     password_hash: str
     created_at: datetime
+    role: str = "admin"  # admin | vuser
+    vcode_id: int | None = None
+    display_name: str = ""
+    session_id: str = ""
+    max_bots: int | None = None
+    max_ram_mb: int | None = None
+    max_cpu_percent: float | None = None
+    max_disk_mb: int | None = None
+    expires_at: datetime | None = None
 
     @classmethod
     def from_record(cls, row: Any) -> "User":
+        email = str(row["email"])
         return cls(
             id=int(row["id"]),
-            email=str(row["email"]),
+            email=email,
             password_hash=str(row["password_hash"]),
             created_at=row["created_at"],
+            role="admin",
+            display_name=email,
         )
 
 
@@ -36,7 +48,7 @@ class Bot:
     id: str
     user_id: int
     name: str
-    status: str = "stopped"  # stopped|running|starting|restarting|crashed|crash_loop
+    status: str = "stopped"
     entrypoint: str = "main.py"
     created_at: datetime | None = None
     started_at: datetime | None = None
@@ -48,9 +60,13 @@ class Bot:
     last_exit_code: int | None = None
     crash_loop: bool = False
     pid: int | None = None
+    vcode_id: int | None = None
+    owner_name: str = "Admin"
 
     @classmethod
     def from_record(cls, row: Any) -> "Bot":
+        vcode_id = row["vcode_id"] if "vcode_id" in row and row["vcode_id"] is not None else None
+        owner_name = str(row["owner_name"]) if "owner_name" in row and row["owner_name"] else ("Admin" if vcode_id is None else f"V-User #{vcode_id}")
         return cls(
             id=str(row["id"]),
             user_id=int(row["user_id"]),
@@ -67,6 +83,8 @@ class Bot:
             last_exit_code=row["last_exit_code"],
             crash_loop=bool(row["crash_loop"]),
             pid=row["pid"],
+            vcode_id=int(vcode_id) if vcode_id is not None else None,
+            owner_name=owner_name,
         )
 
 

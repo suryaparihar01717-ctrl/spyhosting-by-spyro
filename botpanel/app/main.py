@@ -111,16 +111,29 @@ async def lifespan(_app: FastAPI):
         await manager.shutdown()
 
 
-app = FastAPI(title=settings.app_name, lifespan=lifespan, docs_url="/api/docs", redoc_url=None)
+_is_prod = settings.env.lower() == "production"
+app = FastAPI(
+    title=settings.app_name,
+    lifespan=lifespan,
+    docs_url=None if _is_prod else "/api/docs",
+    openapi_url=None if _is_prod else "/openapi.json",
+    redoc_url=None,
+)
 
 
 @app.middleware("http")
 async def security_and_origin_middleware(request: Request, call_next):
     origin = request.headers.get("origin", "").strip()
     referer_origin = _extract_origin(request.headers.get("referer", ""))
+    fetch_site = request.headers.get("sec-fetch-site", "").strip().lower()
 
     # Reject cross-origin mutating requests (CSRF & unauthorized origin protection)
     if request.method in _MUTATING_METHODS:
+        if fetch_site == "cross-site":
+            return JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={"detail": "Cross-site request blocked."},
+            )
         candidate_origin = origin if (origin and origin != "null") else referer_origin
         if candidate_origin and not _is_origin_allowed(candidate_origin, request):
             return JSONResponse(

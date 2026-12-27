@@ -34,9 +34,12 @@ CREATE TABLE IF NOT EXISTS bots (
     restart_count INTEGER NOT NULL DEFAULT 0,
     last_exit_code INTEGER NULL,
     crash_loop BOOLEAN NOT NULL DEFAULT FALSE,
-    pid INTEGER NULL
+    pid INTEGER NULL,
+    vcode_id BIGINT NULL
 );
+ALTER TABLE bots ADD COLUMN IF NOT EXISTS vcode_id BIGINT NULL;
 CREATE INDEX IF NOT EXISTS ix_bots_user_id ON bots(user_id);
+CREATE INDEX IF NOT EXISTS ix_bots_vcode_id ON bots(vcode_id);
 
 CREATE TABLE IF NOT EXISTS bot_env (
     id BIGSERIAL PRIMARY KEY,
@@ -96,6 +99,44 @@ CREATE TABLE IF NOT EXISTS ip_bans (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS ix_ip_bans_ip ON ip_bans(ip);
+
+CREATE TABLE IF NOT EXISTS v_codes (
+    id BIGSERIAL PRIMARY KEY,
+    vname VARCHAR(64) NOT NULL UNIQUE,
+    code_hash VARCHAR(255) NOT NULL,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    expires_at TIMESTAMPTZ NULL,
+    max_bots INTEGER NOT NULL DEFAULT 1,
+    max_ram_mb INTEGER NOT NULL DEFAULT 256,
+    max_cpu_percent DOUBLE PRECISION NOT NULL DEFAULT 80.0,
+    max_disk_mb INTEGER NOT NULL DEFAULT 128,
+    note TEXT NOT NULL DEFAULT '',
+    banned BOOLEAN NOT NULL DEFAULT FALSE,
+    ban_reason TEXT NOT NULL DEFAULT '',
+    ban_expires_at TIMESTAMPTZ NULL,
+    last_used_at TIMESTAMPTZ NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS ix_v_codes_vname ON v_codes(vname);
+
+CREATE TABLE IF NOT EXISTS user_sessions (
+    sid VARCHAR(64) PRIMARY KEY,
+    user_id BIGINT NOT NULL DEFAULT 0,
+    vcode_id BIGINT NULL REFERENCES v_codes(id) ON DELETE CASCADE,
+    role VARCHAR(16) NOT NULL DEFAULT 'admin',
+    display_name VARCHAR(255) NOT NULL,
+    ip VARCHAR(64) NOT NULL DEFAULT '',
+    device TEXT NOT NULL DEFAULT '',
+    login_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_active_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_user_sessions_vcode_id ON user_sessions(vcode_id);
+
+CREATE TABLE IF NOT EXISTS panel_settings (
+    key VARCHAR(64) PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT ''
+);
 """
 
 

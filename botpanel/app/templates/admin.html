@@ -1,0 +1,398 @@
+{% extends "base.html" %}
+{% block title %}Admin & Access — {{ app_name }}{% endblock %}
+{% block content %}
+<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:18px">
+  <div>
+    <h1 class="font-display" style="margin:0;font-size:22px;font-weight:700">Admin & Access Control</h1>
+    <p class="dim" style="margin:4px 0 0;font-size:12px">Manage V-Codes, active login sessions, IP bans, maintenance mode, and security logs.</p>
+  </div>
+  <div class="seg-tabs" style="grid-template-columns:repeat(4,auto);width:auto">
+    <button type="button" class="seg-tab active" data-admin-tab="vcodes">V-Codes</button>
+    <button type="button" class="seg-tab" data-admin-tab="sessions">Active Sessions</button>
+    <button type="button" class="seg-tab" data-admin-tab="security">Security & Maintenance</button>
+    <button type="button" class="seg-tab" data-admin-tab="audit">Audit Log</button>
+  </div>
+</div>
+
+<!-- Tab 1: V-Codes -->
+<div id="admin-tab-vcodes" class="admin-panel" style="display:flex;flex-direction:column;gap:18px">
+  <div class="card">
+    <h2 class="font-display" style="margin:0 0 12px;font-size:15px;font-weight:700">Create Access V-Code</h2>
+    <form id="vcode-create-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;align-items:end">
+      <div>
+        <label class="metric-label">V-Name</label>
+        <input name="vname" class="input mono" required placeholder="client-alpha" />
+      </div>
+      <div>
+        <label class="metric-label">Custom V-Code (optional)</label>
+        <input name="vcode" class="input mono" placeholder="Auto-generated if empty" />
+      </div>
+      <div>
+        <label class="metric-label">Validity (Days, 0 = Never)</label>
+        <input name="validity_days" type="number" class="input mono" value="30" min="0" max="3650" />
+      </div>
+      <div>
+        <label class="metric-label">Max Bots</label>
+        <input name="max_bots" type="number" class="input mono" value="1" min="1" max="50" />
+      </div>
+      <div>
+        <label class="metric-label">Max RAM (MB)</label>
+        <input name="max_ram_mb" type="number" class="input mono" value="256" min="32" max="16384" />
+      </div>
+      <div>
+        <label class="metric-label">Max CPU (%)</label>
+        <input name="max_cpu_percent" type="number" class="input mono" value="80" min="5" max="400" />
+      </div>
+      <div>
+        <label class="metric-label">Note</label>
+        <input name="note" class="input" placeholder="Optional note" />
+      </div>
+      <button type="submit" class="btn btn-primary" style="height:38px">Generate V-Code</button>
+    </form>
+
+    <div id="new-vcode-banner" class="pill pill-ok" style="display:none;width:100%;margin-top:14px;padding:10px 14px;border-radius:var(--radius-sm);justify-content:space-between;flex-wrap:wrap;gap:8px">
+      <span>Created <strong id="created-vname"></strong> — Access Code (shown once): <strong id="created-vcode" class="mono"></strong></span>
+      <button type="button" class="btn btn-sm" onclick="copyCreatedVcode()">Copy Code</button>
+    </div>
+  </div>
+
+  <div class="card" style="padding:0;overflow:hidden">
+    <div style="padding:14px 18px;border-bottom:1px solid rgba(226,232,240,0.8);display:flex;justify-content:space-between;align-items:center">
+      <strong class="font-display" style="font-size:15px">Issued V-Codes</strong>
+      <button type="button" class="btn btn-sm" onclick="loadVcodes()">Refresh</button>
+    </div>
+    <div style="overflow-x:auto">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>V-Name</th>
+            <th>Status</th>
+            <th>Quotas</th>
+            <th>Expires</th>
+            <th>Last Used</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="vcodes-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- Ban Modal -->
+<div id="ban-modal" style="display:none;position:fixed;inset:0;z-index:72;background:rgba(15,23,42,0.34);backdrop-filter:blur(4px);align-items:center;justify-content:center;padding:16px" onclick="if(event.target===this)closeBanModal()">
+  <div class="card-strong" style="width:100%;max-width:400px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+      <strong class="font-display" style="font-size:16px">Ban V-Code User</strong>
+      <button type="button" class="btn btn-sm" onclick="closeBanModal()">Close</button>
+    </div>
+    <form id="ban-form" style="display:flex;flex-direction:column;gap:12px">
+      <input type="hidden" id="ban-vcode-id" />
+      <div>
+        <label class="metric-label">Reason (optional)</label>
+        <input id="ban-reason" class="input" placeholder="Abuse / Resource violation" />
+      </div>
+      <div>
+        <label class="metric-label">Duration in Hours (0 = Permanent)</label>
+        <input id="ban-hours" type="number" class="input mono" value="0" min="0" max="87600" />
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px">
+        <button type="button" class="btn" onclick="closeBanModal()">Cancel</button>
+        <button type="submit" class="btn btn-danger">Confirm Ban</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Tab 2: Active Sessions -->
+<div id="admin-tab-sessions" class="admin-panel" style="display:none">
+  <div class="card" style="padding:0;overflow:hidden">
+    <div style="padding:14px 18px;border-bottom:1px solid rgba(226,232,240,0.8);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+      <strong class="font-display" style="font-size:15px">Active Login Sessions</strong>
+      <div style="display:flex;gap:8px">
+        <button type="button" class="btn btn-sm" onclick="loadSessions()">Refresh</button>
+        <button type="button" class="btn btn-sm btn-danger" onclick="terminateAllSessions()">Terminate All V-Code Sessions</button>
+      </div>
+    </div>
+    <div style="overflow-x:auto">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>User / V-Name</th>
+            <th>Role</th>
+            <th>IP Address</th>
+            <th>Device / Browser</th>
+            <th>Last Active</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody id="sessions-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- Tab 3: Security & Maintenance -->
+<div id="admin-tab-security" class="admin-panel" style="display:none;flex-direction:column;gap:18px">
+  <div class="card">
+    <h2 class="font-display" style="margin:0 0 12px;font-size:15px;font-weight:700">Maintenance Mode</h2>
+    <form id="settings-admin-form" style="display:flex;flex-direction:column;gap:12px">
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;cursor:pointer">
+        <input type="checkbox" id="maint-toggle" />
+        Pause all V-Code logins (Administrators can still sign in)
+      </label>
+      <div>
+        <label class="metric-label">Banner Message</label>
+        <input id="maint-msg" class="input" placeholder="SpyHosting is undergoing scheduled maintenance." />
+      </div>
+      <div>
+        <button type="submit" class="btn btn-primary btn-sm">Save Maintenance Settings</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="card">
+    <h2 class="font-display" style="margin:0 0 12px;font-size:15px;font-weight:700">IP Ban List</h2>
+    <form id="ip-ban-form" style="display:grid;grid-template-columns:180px 1fr 140px auto;gap:10px;align-items:end;margin-bottom:14px">
+      <div><label class="metric-label">IP Address</label><input name="ip" class="input mono" required placeholder="203.0.113.10" /></div>
+      <div><label class="metric-label">Reason</label><input name="reason" class="input" placeholder="Brute force attempts" /></div>
+      <div><label class="metric-label">Hours (0 = Perm)</label><input name="hours" type="number" class="input mono" value="0" min="0" /></div>
+      <button type="submit" class="btn btn-danger" style="height:38px">Ban IP</button>
+    </form>
+    <div style="overflow-x:auto">
+      <table class="data-table">
+        <thead><tr><th>IP</th><th>Reason</th><th>Expires</th><th>Action</th></tr></thead>
+        <tbody id="ipbans-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- Tab 4: Audit Log -->
+<div id="admin-tab-audit" class="admin-panel" style="display:none">
+  <div class="card" style="padding:0;overflow:hidden">
+    <div style="padding:14px 18px;border-bottom:1px solid rgba(226,232,240,0.8);display:flex;justify-content:space-between;align-items:center">
+      <strong class="font-display" style="font-size:15px">Security Audit Log (Latest 50)</strong>
+      <button type="button" class="btn btn-sm" onclick="loadAudit()">Refresh</button>
+    </div>
+    <div style="overflow-x:auto">
+      <table class="data-table">
+        <thead><tr><th>Time</th><th>Event</th><th>Actor</th><th>IP</th><th>Detail</th></tr></thead>
+        <tbody id="audit-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.querySelectorAll("[data-admin-tab]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const tab = btn.dataset.adminTab;
+    document.querySelectorAll("[data-admin-tab]").forEach((b) => b.classList.toggle("active", b === btn));
+    document.querySelectorAll(".admin-panel").forEach((p) => {
+      p.style.display = p.id === "admin-tab-" + tab ? "flex" : "none";
+      if (p.id === "admin-tab-" + tab && (tab === "sessions" || tab === "audit")) p.style.display = "block";
+    });
+    if (tab === "vcodes") loadVcodes();
+    if (tab === "sessions") loadSessions();
+    if (tab === "security") { loadSettings(); loadIpBans(); }
+    if (tab === "audit") loadAudit();
+  });
+});
+
+function fmtTime(iso) { return iso ? new Date(iso).toLocaleString() : "-"; }
+function esc(s) {
+  const d = document.createElement("div");
+  d.textContent = s == null ? "" : String(s);
+  return d.innerHTML;
+}
+
+async function loadVcodes() {
+  const res = await fetch("/admin/vcodes");
+  const tbody = document.getElementById("vcodes-tbody");
+  if (!res.ok) return;
+  const rows = await res.json();
+  tbody.innerHTML = rows.length ? rows.map((r) => {
+    const statusPill = r.banned
+      ? `<span class="pill pill-err">Banned${r.ban_reason ? ': ' + esc(r.ban_reason) : ''}</span>`
+      : !r.enabled
+        ? `<span class="pill pill-warn">Disabled</span>`
+        : `<span class="pill pill-ok">Active</span>`;
+    return `<tr>
+      <td><strong class="mono">${esc(r.vname)}</strong>${r.note ? `<div class="dim" style="font-size:11px">${esc(r.note)}</div>` : ""}</td>
+      <td>${statusPill}</td>
+      <td class="mono">${r.max_bots} bot · ${r.max_ram_mb}MB · ${Math.round(r.max_cpu_percent)}%</td>
+      <td class="mono dim">${r.expires_at ? fmtTime(r.expires_at) : "Never"}</td>
+      <td class="mono dim">${fmtTime(r.last_used_at)}</td>
+      <td style="display:flex;gap:6px;flex-wrap:wrap">
+        <button type="button" class="btn btn-sm" onclick="toggleVcode(${r.id})">${r.enabled ? "Disable" : "Enable"}</button>
+        ${r.banned
+          ? `<button type="button" class="btn btn-sm btn-ok" onclick="unbanVcode(${r.id})">Unban</button>`
+          : `<button type="button" class="btn btn-sm btn-danger" onclick="openBanModal(${r.id})">Ban</button>`}
+        <button type="button" class="btn btn-sm btn-danger" onclick="deleteVcode(${r.id})">Delete</button>
+      </td>
+    </tr>`;
+  }).join("") : `<tr><td colspan="6" class="dim" style="text-align:center;padding:24px">No V-Codes issued yet.</td></tr>`;
+}
+
+document.getElementById("vcode-create-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const res = await fetch("/admin/vcodes", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      vname: fd.get("vname"),
+      vcode: fd.get("vcode") || null,
+      validity_days: Number(fd.get("validity_days") || 0),
+      max_bots: Number(fd.get("max_bots") || 1),
+      max_ram_mb: Number(fd.get("max_ram_mb") || 256),
+      max_cpu_percent: Number(fd.get("max_cpu_percent") || 80),
+      note: fd.get("note") || "",
+    }),
+  });
+  const d = await res.json().catch(() => ({}));
+  if (!res.ok) return showToast(d.detail || "Failed to create V-Code", "err");
+  document.getElementById("created-vname").textContent = d.vname;
+  document.getElementById("created-vcode").textContent = d.plain_code;
+  document.getElementById("new-vcode-banner").style.display = "inline-flex";
+  e.target.reset();
+  showToast("V-Code created", "ok");
+  loadVcodes();
+});
+
+function copyCreatedVcode() {
+  const txt = document.getElementById("created-vcode").textContent;
+  navigator.clipboard?.writeText(txt).then(() => showToast("Copied V-Code", "ok"));
+}
+async function toggleVcode(id) {
+  const res = await fetch(`/admin/vcodes/${id}/toggle`, { method: "POST" });
+  if (res.ok) { showToast("Updated V-Code status", "ok"); loadVcodes(); }
+}
+function openBanModal(id) {
+  document.getElementById("ban-vcode-id").value = id;
+  document.getElementById("ban-reason").value = "";
+  document.getElementById("ban-hours").value = "0";
+  document.getElementById("ban-modal").style.display = "flex";
+}
+function closeBanModal() { document.getElementById("ban-modal").style.display = "none"; }
+document.getElementById("ban-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const id = document.getElementById("ban-vcode-id").value;
+  const res = await fetch(`/admin/vcodes/${id}/ban`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ reason: document.getElementById("ban-reason").value, hours: Number(document.getElementById("ban-hours").value || 0) }),
+  });
+  if (res.ok) { closeBanModal(); showToast("User banned", "ok"); loadVcodes(); }
+});
+async function unbanVcode(id) {
+  const res = await fetch(`/admin/vcodes/${id}/unban`, { method: "POST" });
+  if (res.ok) { showToast("User unbanned", "ok"); loadVcodes(); }
+}
+async function deleteVcode(id) {
+  const res = await fetch(`/admin/vcodes/${id}`, { method: "DELETE" });
+  if (res.ok) { showToast("V-Code deleted", "ok"); loadVcodes(); }
+}
+
+function escAttr(s) {
+  return esc(s).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+async function loadSessions() {
+  const res = await fetch("/admin/sessions");
+  const tbody = document.getElementById("sessions-tbody");
+  if (!res.ok) return;
+  const rows = await res.json();
+  tbody.innerHTML = rows.length ? rows.map((s) => `<tr>
+    <td class="mono"><strong>${esc(s.display_name)}</strong></td>
+    <td><span class="pill ${s.role === 'admin' ? 'pill-ok' : ''}">${esc(s.role)}</span></td>
+    <td class="mono">${esc(s.ip)}</td>
+    <td class="dim" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.device)}</td>
+    <td class="mono dim">${fmtTime(s.last_active_at)}</td>
+    <td><button type="button" class="btn btn-sm btn-danger" data-terminate-sid="${escAttr(s.sid)}">Terminate</button></td>
+  </tr>`).join("") : `<tr><td colspan="6" class="dim" style="text-align:center;padding:24px">No active sessions.</td></tr>`;
+}
+document.getElementById("sessions-tbody").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-terminate-sid]");
+  if (btn) terminateSession(btn.getAttribute("data-terminate-sid"));
+});
+async function terminateSession(sid) {
+  const res = await fetch(`/admin/sessions/${encodeURIComponent(sid)}/terminate`, { method: "POST" });
+  if (res.ok) { showToast("Session terminated", "ok"); loadSessions(); }
+}
+async function terminateAllSessions() {
+  const res = await fetch("/admin/sessions/terminate-all", { method: "POST" });
+  if (res.ok) { showToast("Terminated all V-Code sessions", "ok"); loadSessions(); }
+}
+
+async function loadSettings() {
+  const res = await fetch("/admin/settings");
+  if (!res.ok) return;
+  const d = await res.json();
+  document.getElementById("maint-toggle").checked = Boolean(d.maintenance_mode);
+  document.getElementById("maint-msg").value = d.maintenance_message || "";
+}
+document.getElementById("settings-admin-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const res = await fetch("/admin/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      maintenance_mode: document.getElementById("maint-toggle").checked,
+      maintenance_message: document.getElementById("maint-msg").value,
+    }),
+  });
+  showToast(res.ok ? "Settings saved" : "Failed to save settings", res.ok ? "ok" : "err");
+});
+
+async function loadIpBans() {
+  const res = await fetch("/admin/ip-bans");
+  const tbody = document.getElementById("ipbans-tbody");
+  if (!res.ok) return;
+  const rows = await res.json();
+  tbody.innerHTML = rows.length ? rows.map((b) => `<tr>
+    <td class="mono"><strong>${esc(b.ip)}</strong></td>
+    <td>${esc(b.reason || "-")}</td>
+    <td class="mono dim">${b.expires_at ? fmtTime(b.expires_at) : "Permanent"}</td>
+    <td><button type="button" class="btn btn-sm" data-unban-ip="${escAttr(b.ip)}">Unban</button></td>
+  </tr>`).join("") : `<tr><td colspan="4" class="dim" style="text-align:center;padding:18px">No IP bans active.</td></tr>`;
+}
+document.getElementById("ipbans-tbody").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-unban-ip]");
+  if (btn) removeIpBan(btn.getAttribute("data-unban-ip"));
+});
+document.getElementById("ip-ban-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const res = await fetch("/admin/ip-bans", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ip: fd.get("ip"), reason: fd.get("reason") || "", hours: Number(fd.get("hours") || 0) }),
+  });
+  if (res.ok) { e.target.reset(); showToast("IP banned", "ok"); loadIpBans(); }
+});
+async function removeIpBan(ip) {
+  const res = await fetch(`/admin/ip-bans/${encodeURIComponent(ip)}`, { method: "DELETE" });
+  if (res.ok) { showToast("IP unbanned", "ok"); loadIpBans(); }
+}
+
+async function loadAudit() {
+  const res = await fetch("/security/audit");
+  const tbody = document.getElementById("audit-tbody");
+  if (!res.ok) return;
+  const rows = await res.json();
+  tbody.innerHTML = rows.length ? rows.map((a) => `<tr>
+    <td class="mono dim">${fmtTime(a.created_at)}</td>
+    <td class="mono"><strong>${esc(a.event_type)}</strong></td>
+    <td class="mono">${esc(a.actor || "-")}</td>
+    <td class="mono dim">${esc(a.ip || "-")}</td>
+    <td>${esc(a.detail)}</td>
+  </tr>`).join("") : `<tr><td colspan="5" class="dim" style="text-align:center;padding:24px">No audit entries yet.</td></tr>`;
+}
+
+loadVcodes();
+</script>
+{% endblock %}

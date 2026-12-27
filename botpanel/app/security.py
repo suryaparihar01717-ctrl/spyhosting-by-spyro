@@ -25,7 +25,48 @@ from fastapi import HTTPException, status
 from app.config import get_settings
 
 ENV_KEY_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,127}$")
+BLOCKED_ENV_KEYS = frozenset({
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "LD_AUDIT",
+    "LD_DEBUG_OUTPUT",
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH",
+    "DYLD_FRAMEWORK_PATH",
+    "PYTHONSTARTUP",
+    "PYTHONPATH",
+    "PYTHONHOME",
+    "PYTHONUSERBASE",
+    "PYTHONINSPECT",
+    "PIP_CONFIG_FILE",
+    "PIP_CACHE_DIR",
+    "PIP_INDEX_URL",
+    "PIP_EXTRA_INDEX_URL",
+    "UV_INDEX_URL",
+    "PERL5OPT",
+    "PERL5LIB",
+    "RUBYOPT",
+    "RUBYLIB",
+    "BASH_ENV",
+    "ENV",
+    "SHELL",
+    "IFS",
+    "CDPATH",
+    "GLOBIGNORE",
+    "GIT_SSH_COMMAND",
+    "GIT_ASKPASS",
+    "GIT_EXEC_PATH",
+    "GIT_TEMPLATE_DIR",
+})
 BOT_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$")
+VNAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{1,47}$")
 ENTRYPOINT_RE = re.compile(r"^[a-zA-Z0-9._/-]{1,120}\.py$")
 SHELL_META_RE = re.compile(r"[;&|`$<>\\!\n\r\x00'\"(){}\[\]*?~]")
 
@@ -56,17 +97,32 @@ def constant_time_equals(a: str, b: str) -> bool:
     return hmac.compare_digest(ha, hb)
 
 
-def create_access_token(user_id: int, email: str) -> str:
+def create_access_token(
+    user_id: int,
+    email: str,
+    *,
+    role: str = "admin",
+    vcode_id: int | None = None,
+    display_name: str = "",
+    sid: str | None = None,
+) -> tuple[str, str, datetime]:
     settings = get_settings()
     now = datetime.now(timezone.utc)
+    exp_dt = now + timedelta(minutes=settings.jwt_expire_minutes)
+    session_id = sid or secrets.token_urlsafe(24)
     payload = {
         "sub": str(user_id),
         "email": email,
-        "jti": secrets.token_urlsafe(16),
+        "role": role,
+        "vcode_id": vcode_id,
+        "display_name": display_name or email,
+        "sid": session_id,
+        "jti": secrets.token_urlsafe(12),
         "iat": int(now.timestamp()),
-        "exp": int((now + timedelta(minutes=settings.jwt_expire_minutes)).timestamp()),
+        "exp": int(exp_dt.timestamp()),
     }
-    return jwt.encode(payload, settings.effective_secret_key, algorithm=settings.jwt_algorithm)
+    token = jwt.encode(payload, settings.effective_secret_key, algorithm=settings.jwt_algorithm)
+    return token, session_id, exp_dt
 
 
 def decode_access_token(token: str) -> dict:
@@ -182,7 +238,7 @@ async def verify_turnstile(token: str, remote_ip: str) -> bool:
             resp = await client.post(
                 "https://challenges.cloudflare.com/turnstile/v0/siteverify",
                 data={
-                    "secret": settings.turnstile_secret_key.strip(),
+                    "secret": settings.turnstile_secret_key_clean,
                     "response": token.strip(),
                     "remoteip": remote_ip,
                 },
@@ -276,12 +332,49 @@ class LoginRateLimiter:
         self._locked_until.pop(key, None)
 
 
+class SlidingWindowRateLimiter:
+    """In-memory sliding window rate limiter for authenticated API & upload endpoints."""
+
+    def __init__(self, max_requests: int = 120, window_seconds: int = 60) -> None:
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+        self._hits: dict[str, deque[float]] = defaultdict(deque)
+
+    def check(self, key: str, detail: str = "Too many requests. Please slow down.") -> None:
+        now = time.monotonic()
+        bucket = self._hits[key]
+        cutoff = now - self.window_seconds
+        while bucket and bucket[0] < cutoff:
+            bucket.popleft()
+        if len(bucket) >= self.max_requests:
+            retry_after = max(1, int(math.ceil(self.window_seconds - (now - bucket[0]))))
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=detail,
+                headers={"Retry-After": str(retry_after)},
+            )
+        bucket.append(now)
+        if len(self._hits) > 5000:
+            for stale in [k for k, q in self._hits.items() if not q or q[-1] < cutoff]:
+                self._hits.pop(stale, None)
+
+
 def validate_bot_name(name: str) -> str:
     cleaned = name.strip()
     if not BOT_NAME_RE.match(cleaned):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Bot name must be 2-64 chars: letters, digits, dot, underscore, or hyphen.",
+        )
+    return cleaned
+
+
+def validate_vname(vname: str) -> str:
+    cleaned = vname.strip()
+    if not VNAME_RE.match(cleaned):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="V-Name must be 2-48 chars: letters, digits, dot, underscore, or hyphen.",
         )
     return cleaned
 
@@ -308,6 +401,11 @@ def validate_env_key(key: str) -> str:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Env key must match ^[A-Z_][A-Z0-9_]{0,127}$.",
+        )
+    if cleaned.upper() in BLOCKED_ENV_KEYS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Environment key '{cleaned}' is reserved by the runtime sandbox.",
         )
     return cleaned
 
@@ -381,11 +479,12 @@ def enforce_disk_quota(bot_dir: Path, additional_bytes: int) -> None:
 
 
 def safe_extract_zip(zip_path: Path, dest_dir: Path) -> list[str]:
-    """Extract zip entries safely, blocking zip-slip, symlinks, and zip bombs."""
+    """Extract zip entries safely, blocking zip-slip, symlinks, header spoofing, and zip bombs."""
     settings = get_settings()
     extracted: list[str] = []
     total_size = 0
     base = Path(os.path.realpath(dest_dir))
+    base_used = calculate_dir_size(base)
 
     with zipfile.ZipFile(zip_path, "r") as zf:
         infos = zf.infolist()
@@ -403,17 +502,42 @@ def safe_extract_zip(zip_path: Path, dest_dir: Path) -> list[str]:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Archive contains disallowed symbolic links.",
                 )
-            total_size += info.file_size
-            if total_size > settings.max_extract_bytes:
+            if info.file_size > settings.max_extract_bytes or (total_size + info.file_size) > settings.max_extract_bytes:
                 raise HTTPException(
                     status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
                     detail="Extracted archive exceeds safety size limit.",
                 )
+            if info.compress_size > 0 and info.file_size > 1024 * 1024 and (info.file_size / info.compress_size) > 100:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Archive rejected due to suspicious compression ratio.",
+                )
             target = resolve_safe_path(base, info.filename)
-            enforce_disk_quota(base, info.file_size)
             target.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(info, "r") as src, open(target, "wb") as dst:
-                shutil.copyfileobj(src, dst, length=65536)
+            entry_bytes = 0
+            try:
+                with zf.open(info, "r") as src, open(target, "wb") as dst:
+                    while True:
+                        chunk = src.read(65536)
+                        if not chunk:
+                            break
+                        entry_bytes += len(chunk)
+                        total_size += len(chunk)
+                        if total_size > settings.max_extract_bytes:
+                            raise HTTPException(
+                                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                                detail="Extracted archive exceeds safety size limit.",
+                            )
+                        if base_used + total_size > settings.max_bot_disk_bytes:
+                            limit_mb = settings.max_bot_disk_bytes // (1024 * 1024)
+                            raise HTTPException(
+                                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                                detail=f"Disk quota exceeded ({limit_mb} MB limit per bot).",
+                            )
+                        dst.write(chunk)
+            except HTTPException:
+                target.unlink(missing_ok=True)
+                raise
             extracted.append(str(target.relative_to(base)))
 
     return extracted

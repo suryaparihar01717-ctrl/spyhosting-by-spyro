@@ -72,21 +72,45 @@ class Settings(BaseSettings):
     telegram_bot_token: str = Field(default="", alias="TELEGRAM_BOT_TOKEN")
     telegram_chat_id: str = Field(default="", alias="TELEGRAM_CHAT_ID")
 
+    @staticmethod
+    def _clean_opt(val: str) -> str:
+        v = (val or "").strip()
+        if not v or v.lower() in {"none", "null", "false", "off", "disabled"}:
+            return ""
+        return v
+
     @property
     def effective_secret_key(self) -> str:
         return self.secret_key or self.jwt_secret
 
     @property
+    def turnstile_site_key_clean(self) -> str:
+        return self._clean_opt(self.turnstile_site_key)
+
+    @property
+    def turnstile_secret_key_clean(self) -> str:
+        return self._clean_opt(self.turnstile_secret_key)
+
+    @property
+    def admin_pin_clean(self) -> str:
+        return self._clean_opt(self.admin_pin)
+
+    @property
+    def admin_totp_secret_clean(self) -> str:
+        return self._clean_opt(self.admin_totp_secret).upper()
+
+    @property
     def turnstile_enabled(self) -> bool:
-        return bool(self.turnstile_site_key.strip() and self.turnstile_secret_key.strip())
+        return bool(self.turnstile_site_key_clean and self.turnstile_secret_key_clean)
 
     @property
     def two_factor_enabled(self) -> bool:
-        return bool(self.admin_pin.strip() or self.admin_totp_secret.strip())
+        return bool(self.admin_pin_clean or self.admin_totp_secret_clean)
 
     @property
     def allowed_origins_list(self) -> list[str]:
-        return [o.strip().rstrip("/") for o in self.allowed_origins.split(",") if o.strip()]
+        cleaned = self._clean_opt(self.allowed_origins)
+        return [o.strip().rstrip("/") for o in cleaned.split(",") if o.strip()]
 
     def ensure_dirs(self) -> None:
         self.bots_dir.mkdir(parents=True, exist_ok=True)
